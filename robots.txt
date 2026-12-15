@@ -22,3 +22,5 @@ Allow: /
 
 User-agent: Yeti
 Allow: /
+
+Sitemap: https://ofbyfor-cyber.github.io/sitemap.xml

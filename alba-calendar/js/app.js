@@ -727,15 +727,17 @@
     var isAdmin = state.me.role === 'admin';
     var html = '<section class="card month-card' + (isAdmin && state.holidayMode ? ' holiday-mode' : '') + '" aria-label="월간 출근 현황">' +
       '<div class="cal-dow-row">' +
-        Calc.WEEKDAY_KO.map(function (w, i) { return '<span class="' + (i >= 5 ? 'weekend' : '') + '">' + w + '</span>'; }).join('') +
+        Calc.WEEKDAY_KO_SUN.map(function (w, i) { return '<span class="' + (i === 0 || i === 6 ? 'weekend' : '') + '">' + w + '</span>'; }).join('') +
       '</div>' +
       '<div class="month-grid">';
-    grid.weeks.forEach(function (week) {
-      html += '<div class="cal-week" data-week="' + week[0] + '">' +
+    grid.weeks.forEach(function (week, wi) {
+      // 행은 일요일~토요일 7일. 주급 요약 바는 이 행에 표시된 월~금(행의 월요일 시작) 기준.
+      var weekMon = grid.weekStarts[wi];
+      html += '<div class="cal-week" data-week="' + weekMon + '" data-sunday="' + week[0] + '">' +
         '<div class="cal-cells">' +
           week.map(function (d) { return viewCalendarCell(d, today); }).join('') +
         '</div>' +
-        viewWeekPayBar(week[0]) +
+        viewWeekPayBar(weekMon) +
       '</div>';
     });
     html += '</div></section>';

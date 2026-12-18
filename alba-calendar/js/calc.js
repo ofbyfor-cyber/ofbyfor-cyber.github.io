@@ -31,7 +31,10 @@
     paid:      { label: '지급 완료', tone: 'paid' }
   };
 
+  // getWeekdayKo 는 ISO 요일(월=1 ... 일=7) 기준이므로 월요일 시작 배열을 유지한다.
   var WEEKDAY_KO = ['월', '화', '수', '목', '금', '토', '일'];
+  // 월간 캘린더 요일 헤더(일요일 시작) 표시용.
+  var WEEKDAY_KO_SUN = ['일', '월', '화', '수', '목', '금', '토'];
 
   function assertWorkDays(days) {
     if (typeof days !== 'number' || !isFinite(days) || Math.floor(days) !== days) {
@@ -178,9 +181,14 @@
     return dateStr;
   }
 
-  /** 어떤 날짜가 속한 주의 월요일 */
+  /** 어떤 날짜가 속한 주의 월요일 (급여 주 계산용) */
   function getMonday(dateStr) {
     return addDays(dateStr, 1 - getISODow(dateStr));
+  }
+
+  /** 어떤 날짜가 속한 주의 일요일 (일요일 시작 월간 그리드용) */
+  function getSunday(dateStr) {
+    return addDays(dateStr, -(getISODow(dateStr) % 7));
   }
 
   /** 근무 주(월~금)의 5일 배열 */
@@ -299,7 +307,10 @@
     return y + '-' + pad2(m + 1);
   }
 
-  /** 이 달이 걸친 주들의 월요일 배열 */
+  /**
+   * 이 달이 걸친 급여 주(월~금)들의 월요일 배열 — 주급 계산·주별 요약 카드용.
+   * 캘린더 그리드 행(일요일 시작)과는 별개이며, 이 함수는 기존 월~금 주급 로직 그대로다.
+   */
   function getMonthWeeks(value) {
     var info = getMonthInfo(value);
     var lastMon = getMonday(info.monthEnd);
@@ -313,23 +324,35 @@
   }
 
   /**
-   * 월간 캘린더 그리드 (월요일 시작, 7열).
-   * { key, year, month, monthStart, monthEnd, start, end, weeks: [[일요일...7일]...] }
+   * 월간 캘린더 그리드 (일요일 시작, 7열) — 화면 표시 전용.
+   * 각 행은 [일요일, 월요일, ..., 토요일] 7일이며, 이 달의 1일이 포함된 주의 일요일부터
+   * 말일이 포함된 주의 토요일까지다.
+   * weekStarts[i] = 그 행의 월요일 = 그 행에 표시된 월~금의 급여 주 시작(월요일).
+   * 주급은 이와 별개로 getMonthWeeks(월요일 시작) 기준 월~금으로 계산한다.
+   * { key, year, month, monthStart, monthEnd, start, end,
+   *   weekStarts: [...], weeks: [[일요일...토요일]...] }
    */
   function getMonthGrid(value) {
     var info = getMonthInfo(value);
-    var weekMons = getMonthWeeks(info.key);
-    var weeks = weekMons.map(function (mon) {
-      return [0, 1, 2, 3, 4, 5, 6].map(function (i) { return addDays(mon, i); });
-    });
+    var firstSunday = getSunday(info.monthStart);
+    var lastSaturday = addDays(getSunday(info.monthEnd), 6);
+    var weeks = [];
+    var weekStarts = [];
+    var cur = firstSunday;
+    while (cur <= lastSaturday) {
+      weeks.push([0, 1, 2, 3, 4, 5, 6].map(function (i) { return addDays(cur, i); }));
+      weekStarts.push(addDays(cur, 1));
+      cur = addDays(cur, 7);
+    }
     return {
       key: info.key,
       year: info.year,
       month: info.month,
       monthStart: info.monthStart,
       monthEnd: info.monthEnd,
-      start: weekMons[0],
-      end: addDays(weekMons[weekMons.length - 1], 6),
+      start: firstSunday,
+      end: lastSaturday,
+      weekStarts: weekStarts,
       weeks: weeks
     };
   }
@@ -404,6 +427,7 @@
     STATUS_META: STATUS_META,
     SETTLEMENT_STATUS_META: SETTLEMENT_STATUS_META,
     WEEKDAY_KO: WEEKDAY_KO,
+    WEEKDAY_KO_SUN: WEEKDAY_KO_SUN,
 
     calcDailyRate: calcDailyRate,
     calcWithholding: calcWithholding,
@@ -419,6 +443,7 @@
     isWeekday: isWeekday,
     assertWeekday: assertWeekday,
     getMonday: getMonday,
+    getSunday: getSunday,
     getWeekDays: getWeekDays,
     getPayDate: getPayDate,
     getWeekInfo: getWeekInfo,

@@ -33,6 +33,11 @@
   --holiday-bg: #EDF0F4;
   --holiday-fg: #4E5968;
   --holiday-line: #98A2B3;
+  /* 토·일요일 · 휴무일: 주말과 휴무일을 같은 빨강 계열로 표시 */
+  --off-red: #F04452;        /* 요일 헤더·레전드 점 (연한 빨강) */
+  --off-red-strong: #D92D3E; /* 날짜 숫자·휴무 태그 글자 (진한 빨강) */
+  --off-red-soft: #FFF1F2;   /* 휴무일 셀 배경 (연한 빨강) */
+  --off-red-tag: #FDECEE;    /* 휴무 태그 배경 */
 
   --pending-bg: #F2F4F6;
   --pending-fg: #4E5968;
@@ -413,7 +418,7 @@ code {
   text-align: center;
   font-size: 11.5px; font-weight: 700; color: var(--ink-3);
 }
-.cal-dow-row .weekend { color: var(--muted-2); }
+.cal-dow-row .weekend { color: var(--off-red); }
 .month-grid { display: flex; flex-direction: column; }
 .cal-week { display: flex; flex-direction: column; }
 .cal-cells { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
@@ -428,12 +433,12 @@ code {
 }
 .cal-cell:active { transform: scale(.96); }
 .cal-dnum { font-size: 14.5px; font-weight: 700; color: var(--ink); line-height: 1.2; letter-spacing: -0.02em; }
-.cal-cell.weekend .cal-dnum { color: var(--muted-2); }
+.cal-cell.weekend .cal-dnum { color: var(--off-red-strong); }
 .cal-cell.other-month { opacity: .34; }
 .cal-cell.today { background: var(--blue-soft); }
 .cal-cell.today .cal-dnum { color: var(--blue); font-weight: 800; }
-.cal-cell.holiday { background: #F1F3F6; }
-.cal-cell.holiday .cal-dnum { color: var(--holiday-fg); }
+.cal-cell.holiday { background: var(--off-red-soft); }
+.cal-cell.holiday .cal-dnum { color: var(--off-red-strong); }
 .cal-cell.selected { background: var(--blue-soft); box-shadow: inset 0 0 0 1.5px var(--blue); }
 .cal-cell.will-cancel .cal-dnum { color: var(--muted); text-decoration: line-through; }
 .cal-cell.locked { background: #FAFBFC; }
@@ -445,7 +450,7 @@ code {
   white-space: nowrap;
   letter-spacing: -0.02em;
 }
-.cal-tag.hol { background: #E3E7EC; color: var(--holiday-fg); }
+.cal-tag.hol { background: var(--off-red-tag); color: var(--off-red-strong); }
 .cal-tag.st-planned { background: var(--planned-bg); color: var(--planned-fg); }
 .cal-tag.st-completed { background: var(--completed-bg); color: var(--completed-fg); }
 .cal-tag.st-absent { background: var(--absent-bg); color: var(--absent-fg); }
@@ -488,7 +493,7 @@ code {
 .dot.st-planned { background: var(--planned-line); }
 .dot.st-completed { background: var(--completed-line); }
 .dot.st-absent { background: var(--absent-line); }
-.dot.hol { background: var(--holiday-line); }
+.dot.hol { background: var(--off-red); }
 
 /* ---------- 알바생 출근 등록 ---------- */
 .pending-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

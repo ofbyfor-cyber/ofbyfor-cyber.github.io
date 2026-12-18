@@ -9,15 +9,15 @@
 
   /* ---------------- 브랜드 아이콘 (SVG) ---------------- */
   var LOGO_SVG = '<svg viewBox="0 0 48 48" aria-hidden="true">' +
-    '<rect x="15.5" y="5" width="4.5" height="10" rx="2.25" fill="#c2410c"/>' +
-    '<rect x="28" y="5" width="4.5" height="10" rx="2.25" fill="#c2410c"/>' +
+    '<rect x="15.5" y="5" width="4.5" height="10" rx="2.25" fill="#ffffff" opacity=".92"/>' +
+    '<rect x="28" y="5" width="4.5" height="10" rx="2.25" fill="#ffffff" opacity=".92"/>' +
     '<rect x="7" y="11" width="34" height="29" rx="7" fill="#fff"/>' +
-    '<path d="M7 18.5h34" stroke="#ffd9b8" stroke-width="3"/>' +
-    '<circle cx="15.5" cy="25" r="2.6" fill="#fdba74"/>' +
-    '<circle cx="24" cy="25" r="2.6" fill="#fdba74"/>' +
-    '<circle cx="32.5" cy="25" r="2.6" fill="#fdba74"/>' +
-    '<circle cx="15.5" cy="32.5" r="2.6" fill="#fdba74"/>' +
-    '<path d="M21.6 32.4l2.7 2.7 5.3-5.4" fill="none" stroke="#f97316" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M7 18.5h34" stroke="#d6e8ff" stroke-width="3"/>' +
+    '<circle cx="15.5" cy="25" r="2.6" fill="#b9d9ff"/>' +
+    '<circle cx="24" cy="25" r="2.6" fill="#b9d9ff"/>' +
+    '<circle cx="32.5" cy="25" r="2.6" fill="#b9d9ff"/>' +
+    '<circle cx="15.5" cy="32.5" r="2.6" fill="#b9d9ff"/>' +
+    '<path d="M21.6 32.4l2.7 2.7 5.3-5.4" fill="none" stroke="#3182f6" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>';
   var ICON_CALENDAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<rect x="3" y="4.5" width="18" height="16" rx="3.5"/>' +
@@ -30,6 +30,11 @@
     '<path d="M6.8 8.8l2.3 6.6 2.9-6.6 2.9 6.6 2.3-6.6"/>' +
     '<path d="M8.3 12.8h7.4"/>' +
   '</svg>';
+  var ICON_MEGAPHONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M4 9.5v5h3.5L13 18V6L7.5 9.5H4z"/>' +
+    '<path d="M16.5 9c1 1 1 5 0 6"/>' +
+    '<path d="M19 6.5c2.2 2.2 2.2 8.8 0 11"/>' +
+  '</svg>';
 
   /* ---------------- 상태 ---------------- */
   var state = {
@@ -40,16 +45,21 @@
     setupNotice: '',
     me: null,               // 내 프로필 {id, name, role}
     tab: 'calendar',        // calendar | settlements
-    weekStart: null,        // 보고 있는 주의 월요일 'YYYY-MM-DD'
+    month: null,            // 보고 있는 달 'YYYY-MM'
     scheduleMap: new Map(), // 'workerId|YYYY-MM-DD' → row
     scheduleById: new Map(),// id → row
     settlements: [],
     profiles: [],
+    holidays: new Map(),    // 'YYYY-MM-DD' → holiday row
+    holidayFrom: null,
+    holidayTo: null,
+    notices: [],            // 공지사항 (최신순)
     fetchedFrom: null,
     fetchedTo: null,
     pastWeeks: 8,
-    selection: new Set(),   // 알바생: 보고 있는 주에서 선택(토글)한 날짜들
-    sheet: null,            // { type: 'day', date } | { type: 'members' }
+    selection: new Set(),   // 알바생: 출근 예정으로 두고 싶은 날짜들 (달력 토글)
+    holidayMode: false,     // 관리자: 휴무일 관리 모드
+    sheet: null,            // { type: 'day', date } | { type: 'members' } | { type: 'notices' }
     addPick: { workerId: null, status: 'completed' },
     modal: null,
     loginError: '',
@@ -92,6 +102,11 @@
     if (state.me && state.me.id === id) return state.me.name;
     var p = state.profiles.find(function (x) { return x.id === id; });
     return p ? p.name : '알바생';
+  }
+  function isHoliday(date) { return state.holidays.has(date); }
+  function holidayOf(date) { return state.holidays.get(date) || null; }
+  function activeNotices() {
+    return state.notices.filter(function (n) { return n.active !== false; });
   }
 
   /* ---------------- 토스트 ---------------- */
@@ -160,36 +175,55 @@
       state.scheduleById.set(r.id, r);
     });
   }
+  function setHolidayRows(rows) {
+    state.holidays = new Map();
+    (rows || []).forEach(function (h) { state.holidays.set(h.date, h); });
+  }
   function applyData(schedules, settlements, profiles) {
     setScheduleRows(schedules);
     state.settlements = settlements || [];
     state.profiles = profiles || [];
   }
   function initialRange() {
-    var thisMon = Calc.getMonday(Calc.todayStr());
-    return {
-      from: Calc.addDays(thisMon, -7 * (state.pastWeeks + 1)),
-      to: Calc.addDays(thisMon, 7 * 2 + 4)
-    };
+    var today = Calc.todayStr();
+    var thisMon = Calc.getMonday(today);
+    var grid = Calc.getMonthGrid(state.month || Calc.getMonthKey(today));
+    var from = Calc.addDays(thisMon, -7 * (state.pastWeeks + 1));
+    if (grid.start < from) from = grid.start;
+    var to = Calc.addDays(thisMon, 7 * 2 + 4);
+    if (grid.end > to) to = grid.end;
+    return { from: from, to: to };
   }
   async function loadAll() {
     var range = initialRange();
     var res = await Promise.all([
       state.backend.listSchedules(range.from, range.to),
       state.backend.listSettlements(),
-      state.backend.listProfiles()
+      state.backend.listProfiles(),
+      state.backend.listHolidays(range.from, range.to),
+      state.backend.listNotices()
     ]);
     state.fetchedFrom = range.from;
     state.fetchedTo = range.to;
+    state.holidayFrom = range.from;
+    state.holidayTo = range.to;
     applyData(res[0], res[1], res[2]);
+    setHolidayRows(res[3]);
+    state.notices = res[4] || [];
   }
   async function refreshData() {
+    var hFrom = state.holidayFrom || state.fetchedFrom;
+    var hTo = state.holidayTo || state.fetchedTo;
     var res = await Promise.all([
       state.backend.listSchedules(state.fetchedFrom, state.fetchedTo),
       state.backend.listSettlements(),
-      state.backend.listProfiles()
+      state.backend.listProfiles(),
+      state.backend.listHolidays(hFrom, hTo),
+      state.backend.listNotices()
     ]);
     applyData(res[0], res[1], res[2]);
+    setHolidayRows(res[3]);
+    state.notices = res[4] || [];
   }
   async function ensureRange(from, to) {
     if (state.fetchedFrom && state.fetchedTo && from >= state.fetchedFrom && to <= state.fetchedTo) return;
@@ -200,20 +234,28 @@
     state.fetchedTo = t;
     setScheduleRows(rows);
   }
+  async function ensureHolidayRange(from, to) {
+    if (state.holidayFrom && state.holidayTo && from >= state.holidayFrom && to <= state.holidayTo) return;
+    var f = state.holidayFrom && state.holidayFrom < from ? state.holidayFrom : from;
+    var t = state.holidayTo && state.holidayTo > to ? state.holidayTo : to;
+    var rows = await state.backend.listHolidays(f, t);
+    state.holidayFrom = f;
+    state.holidayTo = t;
+    setHolidayRows(rows);
+  }
 
   function resetSelection() {
     state.selection = new Set();
-    if (!state.me || state.me.role !== 'worker' || !state.weekStart) return;
-    Calc.getWeekDays(state.weekStart).forEach(function (d) {
-      var r = state.scheduleMap.get(keyOf(state.me.id, d));
-      if (r && r.status === 'planned') state.selection.add(d);
+    if (!state.me || state.me.role !== 'worker') return;
+    state.scheduleMap.forEach(function (r, key) {
+      if (r.worker_id === state.me.id && r.status === 'planned') state.selection.add(r.work_date);
     });
   }
   function sanitizeSelection() {
-    // 그사이 관리자가 확정(완료/미출근)한 날은 선택에서 뺀다
+    // 그사이 관리자가 확정(완료/미출근)했거나 휴무일로 바꾼 날은 선택에서 뺀다
     state.selection.forEach(function (d) {
       var r = state.scheduleMap.get(keyOf(state.me.id, d));
-      if (r && (r.status === 'completed' || r.status === 'absent')) state.selection.delete(d);
+      if ((r && (r.status === 'completed' || r.status === 'absent')) || isHoliday(d)) state.selection.delete(d);
     });
   }
 
@@ -308,10 +350,15 @@
       }
       state.me = profile;
       state.tab = 'calendar';
-      state.weekStart = Calc.getMonday(Calc.todayStr());
+      state.month = Calc.getMonthKey(Calc.todayStr());
       state.pastWeeks = 8;
       state.fetchedFrom = null;
       state.fetchedTo = null;
+      state.holidayFrom = null;
+      state.holidayTo = null;
+      state.holidays = new Map();
+      state.notices = [];
+      state.holidayMode = false;
       state.sheet = null;
       state.modal = null;
       state.addPick = { workerId: null, status: 'completed' };
@@ -364,6 +411,7 @@
     state.sheet = null;
     state.modal = null;
     state.selection = new Set();
+    state.holidayMode = false;
     state.loginError = '';
     closeSheetState();
     renderModal();
@@ -488,37 +536,81 @@
   /* ---------------- 캘린더 탭 ---------------- */
   function viewCalendarTab() {
     var isAdmin = state.me.role === 'admin';
-    var html = viewWeekNav() + viewWeekGrid() + viewLegend();
-    if (isAdmin) html += viewAdminWeekSummary();
-    else html += viewWorkerRegister() + viewWorkerWeekSummary();
+    var html = viewNoticeCard() + viewMonthNav() + viewMonthCalendar() + viewLegend();
+    if (isAdmin) html += viewAdminMonthSummary();
+    else html += viewWorkerRegister() + viewWorkerMonthSummary();
     return html;
   }
 
-  function viewWeekNav() {
-    var ws = state.weekStart;
-    var info = Calc.getWeekInfo(ws);
-    var today = Calc.todayStr();
-    var thisMon = Calc.getMonday(today);
-    var rel = Calc.getRelativeWeekLabel(ws, today);
-    return '<section class="card week-nav">' +
-      '<div class="seg week-quick" role="group" aria-label="주 빠른 이동">' +
-        '<button type="button" class="' + (ws === thisMon ? 'active' : '') + '" data-action="week-goto" data-offset="0">이번 주</button>' +
-        '<button type="button" class="' + (ws === Calc.addDays(thisMon, 7) ? 'active' : '') + '" data-action="week-goto" data-offset="1">다음 주</button>' +
-      '</div>' +
-      '<div class="week-switch">' +
-        '<button type="button" class="nav-arrow" data-action="week-move" data-delta="-1" aria-label="이전 주">‹</button>' +
-        '<div class="week-title-wrap">' +
-          '<div class="week-title">' + esc(Calc.formatWeekRange(info.weekStart, info.weekEnd)) + '</div>' +
-          '<div class="week-sub">' +
-            (rel ? '<span class="chip-rel">' + rel + '</span>' : '<span class="chip-rel muted">' + ws.slice(0, 4) + '년</span>') +
-            '<span>지급일 ' + esc(Calc.formatDateKo(info.payDate)) + '</span>' +
-          '</div>' +
-        '</div>' +
-        '<button type="button" class="nav-arrow" data-action="week-move" data-delta="1" aria-label="다음 주">›</button>' +
-      '</div>' +
-    '</section>';
+  /* ---------------- 공지사항 (짧은 메모) ---------------- */
+  function viewNoticeCard() {
+    var isAdmin = state.me.role === 'admin';
+    var active = activeNotices();
+    if (!isAdmin && !active.length) return '';
+    if (isAdmin) {
+      var preview;
+      if (active.length) {
+        preview = '<span class="notice-line clamp">' + esc(active[0].content) + '</span>' +
+          (active.length > 1 ? '<span class="notice-more">외 ' + (active.length - 1) + '건</span>' : '');
+      } else if (state.notices.length) {
+        preview = '<span class="notice-line placeholder">숨긴 공지 ' + state.notices.length + '개가 있어요 · 탭해서 관리</span>';
+      } else {
+        preview = '<span class="notice-line placeholder">공지사항을 남겨보세요 · 탭해서 작성</span>';
+      }
+      return '<button type="button" class="notice-card admin" data-action="open-notices" aria-label="공지사항 관리">' +
+        '<span class="notice-icon">' + ICON_MEGAPHONE + '</span>' +
+        '<span class="notice-body"><span class="notice-label">공지</span>' + preview + '</span>' +
+        '<span class="notice-edit">편집</span>' +
+      '</button>';
+    }
+    var lines = active.slice(0, 2).map(function (n) {
+      return '<span class="notice-line clamp">' + esc(n.content) + '</span>';
+    }).join('');
+    return '<div class="notice-card" role="note" aria-label="공지사항">' +
+      '<span class="notice-icon">' + ICON_MEGAPHONE + '</span>' +
+      '<span class="notice-body"><span class="notice-label">공지</span>' + lines + '</span>' +
+    '</div>';
   }
 
+  /* ---------------- 월간 내비 ---------------- */
+  function viewMonthNav() {
+    var today = Calc.todayStr();
+    var thisKey = Calc.getMonthKey(today);
+    var key = state.month;
+    var info = Calc.getMonthInfo(key);
+    var rel = Calc.getRelativeMonthLabel(key, today);
+    var isAdmin = state.me.role === 'admin';
+    var html = '<section class="card month-nav">' +
+      '<div class="month-switch">' +
+        '<button type="button" class="nav-arrow" data-action="month-move" data-delta="-1" aria-label="이전 달">‹</button>' +
+        '<div class="month-title-wrap">' +
+          '<div class="month-title">' + esc(Calc.formatMonthKo(key)) + '</div>' +
+          '<div class="month-sub">' +
+            (rel ? '<span class="chip-rel">' + rel + '</span>' : '<span class="chip-rel muted">' + info.year + '년</span>') +
+            '<span>월~금 기준 · 주급은 다음 주 수요일 정산</span>' +
+          '</div>' +
+        '</div>' +
+        '<button type="button" class="nav-arrow" data-action="month-move" data-delta="1" aria-label="다음 달">›</button>' +
+      '</div>' +
+      '<div class="month-quick">' +
+        '<div class="seg month-seg" role="group" aria-label="달 빠른 이동">' +
+          '<button type="button" class="' + (key === thisKey ? 'active' : '') + '" data-action="month-goto" data-offset="0">이번 달</button>' +
+          '<button type="button" class="' + (key === Calc.shiftMonth(thisKey, 1) ? 'active' : '') + '" data-action="month-goto" data-offset="1">다음 달</button>' +
+        '</div>' +
+        (isAdmin ? '<button type="button" class="holiday-mode-btn' + (state.holidayMode ? ' active' : '') + '" data-action="toggle-holiday-mode" aria-pressed="' + (state.holidayMode ? 'true' : 'false') + '">' +
+          '<span class="hm-dot"></span>휴무일 관리</button>' : '') +
+      '</div>' +
+    '</section>';
+    if (isAdmin && state.holidayMode) {
+      html += '<div class="holiday-mode-banner" role="status">' +
+        '<b>휴무일 관리 모드</b>' +
+        '<span>날짜를 탭하면 휴무일로 지정하거나 해제해요. 알바생은 그 날을 출근 예정으로 등록할 수 없어요.</span>' +
+      '</div>';
+    }
+    return html;
+  }
+
+  /* ---------------- 월간 캘린더 ---------------- */
   function getEntriesForDate(date) {
     var out = [];
     if (state.me.role === 'admin') {
@@ -534,34 +626,119 @@
     return out;
   }
 
-  function viewChip(e) {
-    var st = e.row.status;
-    return '<span class="chip st-' + st + '">' +
-      '<span class="chip-name">' + esc(e.worker.name) + '</span>' +
-      '<span class="chip-status">' + Calc.statusLabel(st) + '</span>' +
-    '</span>';
+  function weekTotals(weekStart) {
+    var ids = state.me.role === 'admin'
+      ? workerProfiles().map(function (w) { return w.id; })
+      : [state.me.id];
+    var cur = 0, exp = 0, curNet = 0, expNet = 0, curTax = 0, expTax = 0, rec = 0;
+    ids.forEach(function (id) {
+      var s = getWorkerWeekSummary(id, weekStart);
+      cur += s.current.amount;
+      exp += s.expected.amount;
+      curNet += s.current.net;
+      expNet += s.expected.net;
+      curTax += s.current.withholding;
+      expTax += s.expected.withholding;
+      rec += s.expectedDays + s.absentDays;
+    });
+    return {
+      current: cur, expected: exp,
+      currentNet: curNet, expectedNet: expNet,
+      currentWithholding: curTax, expectedWithholding: expTax,
+      recordDays: rec
+    };
   }
 
-  function viewWeekGrid() {
+  function viewWeekPayBar(weekStart) {
+    var info = Calc.getWeekInfo(weekStart);
+    var t = weekTotals(weekStart);
+    var rel = Calc.getRelativeWeekLabel(weekStart, Calc.todayStr());
+    return '<div class="cal-week-pay' + (rel === '이번 주' ? ' this-week' : '') + '">' +
+      '<div class="cwp-row">' +
+        '<span class="cwp-range">' + formatRangeShort(info.weekStart, info.weekEnd) + (rel ? ' · ' + rel : '') + '</span>' +
+        '<span class="cwp-exp">예상 실입금 <b>' + Calc.formatWon(t.expectedNet) + '</b></span>' +
+      '</div>' +
+      '<div class="cwp-row sub">' +
+        '<span>현재 실입금 <b>' + Calc.formatWon(t.currentNet) + '</b></span>' +
+        '<span>총 지급액 ' + Calc.formatWon(t.expected) + ' · 3.3% 공제 ' + Calc.formatWon(t.expectedWithholding) + '</span>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function viewCalendarCell(date, today) {
+    var isAdmin = state.me.role === 'admin';
+    var info = Calc.getMonthInfo(state.month);
+    var inMonth = date >= info.monthStart && date <= info.monthEnd;
+    var dow = Calc.getISODow(date);
+    var weekend = dow >= 6;
+    var hol = isHoliday(date);
+    var cls = ['cal-cell'];
+    if (!inMonth) cls.push('other-month');
+    if (weekend) cls.push('weekend'); else cls.push('weekday');
+    if (date === today) cls.push('today');
+    if (hol) cls.push('holiday');
+    var mark = '';
+    if (isAdmin) {
+      var entries = getEntriesForDate(date);
+      if (entries.length) cls.push('has-entries');
+      if (hol) {
+        mark = '<span class="cal-tag hol">휴무</span>';
+      } else if (entries.length) {
+        var counts = { completed: 0, planned: 0, absent: 0 };
+        entries.forEach(function (e) { counts[e.row.status] = (counts[e.row.status] || 0) + 1; });
+        var dots = '';
+        ['completed', 'planned', 'absent'].forEach(function (st) {
+          var n = Math.min(counts[st], 2);
+          for (var i = 0; i < n; i++) dots += '<i class="cal-dot st-' + st + '"></i>';
+        });
+        if (entries.length > 2) dots += '<em>+' + (entries.length - 2) + '</em>';
+        mark = '<span class="cal-dots">' + dots + '</span>';
+      }
+    } else {
+      var row = state.scheduleMap.get(keyOf(state.me.id, date));
+      var locked = !!row && (row.status === 'completed' || row.status === 'absent');
+      var selected = state.selection.has(date);
+      if (hol) {
+        mark = '<span class="cal-tag hol">휴무</span>';
+      } else if (locked) {
+        cls.push('locked', 'st-' + row.status);
+        mark = '<span class="cal-tag st-' + row.status + '">' + (row.status === 'completed' ? '완료' : '미출근') + '</span>';
+      } else if (!weekend) {
+        if (row && row.status === 'planned' && selected) {
+          cls.push('selected', 'st-planned');
+          mark = '<span class="cal-tag st-planned">예정</span>';
+        } else if (row && row.status === 'planned' && !selected) {
+          cls.push('will-cancel');
+          mark = '<span class="cal-tag cancel">취소</span>';
+        } else if (selected) {
+          cls.push('selected');
+          mark = '<span class="cal-tag sel">선택</span>';
+        }
+      }
+    }
+    return '<button type="button" class="' + cls.join(' ') + '" data-action="day-tap" data-date="' + date + '" aria-label="' + esc(Calc.formatDateKoLong(date) + (hol ? ' 휴무' : '')) + '">' +
+      '<span class="cal-dnum">' + dayNum(date) + '</span>' + mark +
+    '</button>';
+  }
+
+  function viewMonthCalendar() {
+    var grid = Calc.getMonthGrid(state.month);
     var today = Calc.todayStr();
     var isAdmin = state.me.role === 'admin';
-    var days = Calc.getWeekDays(state.weekStart);
-    var html = '<section class="week-grid" aria-label="주간 출근 현황">';
-    days.forEach(function (d) {
-      var entries = getEntriesForDate(d);
-      var cls = 'day-col' + (d === today ? ' today' : '') + (d < today ? ' past' : '');
-      html += '<button type="button" class="' + cls + '" data-action="open-day" data-date="' + d + '" aria-label="' + esc(Calc.formatDateKo(d)) + ' 자세히 보기">' +
-        '<div class="day-head">' +
-          '<span class="dow">' + Calc.getWeekdayKo(d) + '</span>' +
-          '<span class="dnum">' + dayNum(d) + '</span>' +
-          (d === today ? '<span class="today-tag">오늘</span>' : '') +
+    var html = '<section class="card month-card' + (isAdmin && state.holidayMode ? ' holiday-mode' : '') + '" aria-label="월간 출근 현황">' +
+      '<div class="cal-dow-row">' +
+        Calc.WEEKDAY_KO.map(function (w, i) { return '<span class="' + (i >= 5 ? 'weekend' : '') + '">' + w + '</span>'; }).join('') +
+      '</div>' +
+      '<div class="month-grid">';
+    grid.weeks.forEach(function (week) {
+      html += '<div class="cal-week" data-week="' + week[0] + '">' +
+        '<div class="cal-cells">' +
+          week.map(function (d) { return viewCalendarCell(d, today); }).join('') +
         '</div>' +
-        '<div class="day-body">' +
-          (entries.length ? entries.map(viewChip).join('') : '<span class="day-empty">' + (isAdmin ? '' : '·') + '</span>') +
-        '</div>' +
-      '</button>';
+        viewWeekPayBar(week[0]) +
+      '</div>';
     });
-    html += '</section>';
+    html += '</div></section>';
     return html;
   }
 
@@ -570,50 +747,48 @@
       '<span class="legend-item"><i class="dot st-planned"></i>출근 예정</span>' +
       '<span class="legend-item"><i class="dot st-completed"></i>출근 완료</span>' +
       '<span class="legend-item"><i class="dot st-absent"></i>미출근</span>' +
+      '<span class="legend-item"><i class="dot hol"></i>휴무</span>' +
     '</div>';
   }
 
   /* ---------------- 알바생 캘린더 ---------------- */
-  function viewWorkerRegister() {
-    var days = Calc.getWeekDays(state.weekStart);
-    var today = Calc.todayStr();
+  function workerPlanDiff() {
     var meId = state.me.id;
-    var planned = days.filter(function (d) {
-      var r = state.scheduleMap.get(keyOf(meId, d));
-      return r && r.status === 'planned';
-    });
-    var toAdd = days.filter(function (d) { return state.selection.has(d) && planned.indexOf(d) === -1; });
-    var toRemove = planned.filter(function (d) { return !state.selection.has(d); });
-
-    var html = '<section class="card register-card">' +
-      '<div class="card-head"><h2>내 출근 가능 날짜</h2><span class="hint">월~금 · 여러 날 선택 가능</span></div>' +
-      '<p class="desc">출근할 수 있는 날을 눌러 선택하세요. 관리자가 출근을 확정하기 전까지는 언제든 바꿀 수 있어요.</p>' +
-      '<div class="pick-grid">';
-    days.forEach(function (d) {
+    var toAdd = [];
+    var toRemove = [];
+    state.selection.forEach(function (d) {
       var row = state.scheduleMap.get(keyOf(meId, d));
-      var locked = !!row && (row.status === 'completed' || row.status === 'absent');
-      var selected = state.selection.has(d);
-      var cls = 'pick' + (selected ? ' selected' : '') + (locked ? ' locked st-' + row.status : '') + (d === today ? ' today' : '');
-      var sub;
-      if (locked) sub = '🔒 ' + Calc.statusLabel(row.status);
-      else if (selected) sub = '✓ 선택됨';
-      else sub = '선택';
-      html += '<button type="button" class="' + cls + '" data-action="pick-day" data-date="' + d + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
-        '<span class="pick-dow">' + Calc.getWeekdayKo(d) + '</span>' +
-        '<span class="pick-num">' + dayNum(d) + '</span>' +
-        '<span class="pick-sub">' + sub + '</span>' +
-      '</button>';
+      if (!row) toAdd.push(d);
     });
-    html += '</div>';
+    state.scheduleMap.forEach(function (r) {
+      if (r.worker_id === meId && r.status === 'planned' && !state.selection.has(r.work_date)) toRemove.push(r.work_date);
+    });
+    toAdd.sort();
+    toRemove.sort();
+    return { toAdd: toAdd, toRemove: toRemove };
+  }
 
+  function viewWorkerRegister() {
+    var diff = workerPlanDiff();
+    var toAdd = diff.toAdd.filter(function (d) { return !isHoliday(d); });
+    var toRemove = diff.toRemove;
+    var html = '<section class="card register-card">' +
+      '<div class="card-head"><h2>출근 예정 등록</h2><span class="hint">캘린더에서 날짜를 눌러 선택</span></div>' +
+      '<p class="desc">출근할 수 있는 날(월~금)을 캘린더에서 눌러 선택하세요. <b>휴무일</b>과 관리자가 확정한 날은 선택할 수 없어요.</p>';
+    if (toAdd.length || toRemove.length) {
+      html += '<div class="pending-chips">' +
+        toAdd.map(function (d) { return '<span class="pchip add">+' + esc(Calc.formatDateShort(d)) + ' 예정</span>'; }).join('') +
+        toRemove.map(function (d) { return '<span class="pchip remove">−' + esc(Calc.formatDateShort(d)) + ' 취소</span>'; }).join('') +
+      '</div>';
+    }
     var btnLabel, disabled = false;
-    if (toAdd.length && toRemove.length) btnLabel = '변경 저장 (추가 ' + toAdd.length + '일 · 취소 ' + toRemove.length + '일)';
+    if (toAdd.length && toRemove.length) btnLabel = '변경 저장 (등록 ' + toAdd.length + '일 · 취소 ' + toRemove.length + '일)';
     else if (toAdd.length) btnLabel = toAdd.length + '일 출근 예정 등록하기';
     else if (toRemove.length) btnLabel = '출근 예정 ' + toRemove.length + '일 취소하기';
     else { btnLabel = '저장할 변경 사항이 없어요'; disabled = true; }
 
     html += '<button type="button" class="btn primary big block" data-action="save-plan"' + (disabled ? ' disabled' : '') + '>' + btnLabel + '</button>' +
-      '<p class="hint center">‘출근 완료’ · ‘미출근’은 관리자가 확정한 기록이라 바꿀 수 없어요.</p>' +
+      '<p class="hint center">‘출근 완료’·‘미출근’은 관리자가 확정한 기록이라 바꿀 수 없어요. · 휴무일은 선택 불가</p>' +
     '</section>';
     return html;
   }
@@ -627,58 +802,97 @@
     else subExp = '예정된 출근 없음';
     return '<div class="pay-two">' +
       '<div class="pay-tile current">' +
-        '<span class="pay-label">현재 출근 기준 금액</span>' +
+        '<span class="pay-label">현재 출근 기준 금액 (세전)</span>' +
         '<strong class="pay-amount">' + Calc.formatWon(cur.amount) + '</strong>' +
+        '<span class="pay-tax">3.3% 공제 ' + Calc.formatWon(cur.withholding) + '</span>' +
+        '<span class="pay-net">실입금 <b>' + Calc.formatWon(cur.net) + '</b></span>' +
         '<span class="pay-sub">' + subCur + '</span>' +
       '</div>' +
       '<div class="pay-tile expected">' +
-        '<span class="pay-label">예상 주급</span>' +
+        '<span class="pay-label">예상 주급 (세전)</span>' +
         '<strong class="pay-amount">' + Calc.formatWon(exp.amount) + '</strong>' +
+        '<span class="pay-tax">3.3% 공제 ' + Calc.formatWon(exp.withholding) + '</span>' +
+        '<span class="pay-net">실입금 <b>' + Calc.formatWon(exp.net) + '</b></span>' +
         '<span class="pay-sub">' + subExp + '</span>' +
       '</div>' +
     '</div>';
   }
 
-  function viewWorkerWeekSummary() {
-    var s = getWorkerWeekSummary(state.me.id, state.weekStart);
-    var info = Calc.getWeekInfo(state.weekStart);
-    return '<section class="card summary-card">' +
-      '<div class="card-head"><h2>이 주 주급 요약</h2><span class="hint">' + esc(Calc.formatWeekRange(info.weekStart, info.weekEnd)) + '</span></div>' +
-      payTiles(s) +
-      (s.absentDays ? '<p class="absent-note">미출근 ' + s.absentDays + '일은 금액에 포함되지 않아요.</p>' : '') +
-      (s.expectedDays === 4 && s.completedDays < 4 ? '<p class="bonus-note">4일째부터는 하루 50,000원! 예정대로 출근하면 이 주 전체가 일당 50,000원으로 계산돼요.</p>' : '') +
-      '<div class="tier-note">주 1~3일 출근 → 하루 45,000원 · 주 4~5일 출근 → 그 주 모든 날 하루 50,000원</div>' +
-      '<div class="payday-line"><span>💸 지급일</span><strong>' + esc(Calc.formatDateKo(info.payDate)) + '</strong><span class="hint">다음 주 수요일에 지급</span></div>' +
+  function viewWorkerMonthSummary() {
+    var weekMons = Calc.getMonthWeeks(state.month);
+    var today = Calc.todayStr();
+    var thisMon = Calc.getMonday(today);
+    var html = '<section class="card summary-card">' +
+      '<div class="card-head"><h2>주별 주급 요약</h2><span class="hint">' + esc(Calc.formatMonthKo(state.month)) + ' · 월~금 기준</span></div>' +
+      '<div class="week-sum-list">';
+    weekMons.forEach(function (mon) {
+      var s = getWorkerWeekSummary(state.me.id, mon);
+      var info = Calc.getWeekInfo(mon);
+      var rel = Calc.getRelativeWeekLabel(mon, today);
+      html += '<div class="ws-item' + (mon === thisMon ? ' this-week' : '') + '" data-week="' + mon + '">' +
+        '<div class="ws-head">' +
+          '<div class="ws-title"><b>' + esc(Calc.formatWeekRange(info.weekStart, info.weekEnd)) + '</b>' +
+            (rel ? '<span class="chip-rel">' + rel + '</span>' : '') + '</div>' +
+          '<span class="ws-payday">' + esc(Calc.formatDateShort(info.payDate)) + ' 지급</span>' +
+        '</div>' +
+        payTiles(s) +
+        (s.absentDays ? '<p class="absent-note">미출근 ' + s.absentDays + '일은 금액에 포함되지 않아요.</p>' : '') +
+        (s.expectedDays === 4 && s.completedDays < 4 ? '<p class="bonus-note">4일째부터는 하루 50,000원! 예정대로 출근하면 이 주 전체가 일당 50,000원으로 계산돼요.</p>' : '') +
+      '</div>';
+    });
+    html += '</div>' +
+      '<div class="tier-note">주 1~3일 출근 → 하루 45,000원 · 주 4~5일 출근 → 그 주 모든 날 하루 50,000원 · 지급일은 다음 주 수요일 · 주급은 3.3% 원천징수 공제 후 입금</div>' +
     '</section>';
+    return html;
   }
 
   /* ---------------- 관리자 캘린더 ---------------- */
-  function viewAdminWeekSummary() {
-    var ws = state.weekStart;
+  function viewAdminMonthSummary() {
     var workers = workerProfiles();
     if (!workers.length) {
-      return '<section class="card admin-summary"><div class="card-head"><h2>이 주 알바생별 현황</h2></div>' +
+      return '<section class="card admin-summary"><div class="card-head"><h2>주별 주급 요약</h2></div>' +
         '<p class="empty-msg">아직 알바생 계정이 없어요. 위의 <b>알바생 관리</b>에서 계정 추가 방법을 확인하세요.</p></section>';
     }
-    var totCur = 0, totExp = 0;
-    var rows = workers.map(function (w) {
-      var s = getWorkerWeekSummary(w.id, ws);
-      totCur += s.current.amount; totExp += s.expected.amount;
-      return '<div class="mt-row">' +
-        '<span class="mt-name">' + esc(w.name) + '</span>' +
-        '<span class="mt-count"><b>' + s.completedDays + '</b> / ' + s.plannedDays + (s.absentDays ? ' <small>(미출근 ' + s.absentDays + ')</small>' : '') + '</span>' +
-        '<span>' + Calc.formatWon(s.current.amount) + '</span>' +
-        '<span>' + Calc.formatWon(s.expected.amount) + '</span>' +
-      '</div>';
-    }).join('');
-    return '<section class="card admin-summary">' +
-      '<div class="card-head"><h2>이 주 알바생별 현황</h2><span class="hint">완료 / 예정</span></div>' +
-      '<div class="mini-table">' +
-        '<div class="mt-row mt-head"><span>알바생</span><span>완료 / 예정</span><span>현재 기준</span><span>예상 주급</span></div>' +
-        rows +
-        '<div class="mt-row mt-total"><span>합계</span><span></span><span>' + Calc.formatWon(totCur) + '</span><span>' + Calc.formatWon(totExp) + '</span></div>' +
-      '</div>' +
-    '</section>';
+    var weeks = Calc.getMonthWeeks(state.month);
+    var today = Calc.todayStr();
+    var thisMon = Calc.getMonday(today);
+    var html = '<div class="sec-title">주별 주급 요약</div><div class="admin-month-summary">';
+    weeks.forEach(function (mon) {
+      var info = Calc.getWeekInfo(mon);
+      var rel = Calc.getRelativeWeekLabel(mon, today);
+      var totCur = 0, totExp = 0, totCurNet = 0, totExpNet = 0, totCurTax = 0, totExpTax = 0;
+      var rows = workers.map(function (w) {
+        var s = getWorkerWeekSummary(w.id, mon);
+        totCur += s.current.amount;
+        totExp += s.expected.amount;
+        totCurNet += s.current.net;
+        totExpNet += s.expected.net;
+        totCurTax += s.current.withholding;
+        totExpTax += s.expected.withholding;
+        return '<div class="mt-row">' +
+          '<span class="mt-name">' + esc(w.name) + '</span>' +
+          '<span class="mt-count"><b>' + s.completedDays + '</b> / ' + s.plannedDays + (s.absentDays ? ' <small>(미출근 ' + s.absentDays + ')</small>' : '') + '</span>' +
+          '<span class="mt-money">' + Calc.formatWon(s.current.amount) + '<small>실입금 ' + Calc.formatWon(s.current.net) + '</small></span>' +
+          '<span class="mt-money">' + Calc.formatWon(s.expected.amount) + '<small>실입금 ' + Calc.formatWon(s.expected.net) + '</small></span>' +
+        '</div>';
+      }).join('');
+      html += '<section class="card admin-summary admin-week-card' + (mon === thisMon ? ' this-week' : '') + '" data-week="' + mon + '">' +
+        '<div class="card-head">' +
+          '<h2>' + esc(Calc.formatWeekRange(info.weekStart, info.weekEnd)) + (rel ? ' <span class="chip-rel">' + rel + '</span>' : '') + '</h2>' +
+          '<span class="hint">' + esc(Calc.formatDateShort(info.payDate)) + ' 지급</span>' +
+        '</div>' +
+        '<div class="mini-table">' +
+          '<div class="mt-row mt-head"><span>알바생</span><span>완료 / 예정</span><span>현재 기준(세전)</span><span>예상 주급(세전)</span></div>' +
+          rows +
+          '<div class="mt-row mt-total"><span>합계</span><span></span>' +
+            '<span class="mt-money">' + Calc.formatWon(totCur) + '<small>실입금 ' + Calc.formatWon(totCurNet) + '</small></span>' +
+            '<span class="mt-money">' + Calc.formatWon(totExp) + '<small>실입금 ' + Calc.formatWon(totExpNet) + '</small></span></div>' +
+        '</div>' +
+        '<p class="aw-tax">3.3% 공제 — 현재 기준 ' + Calc.formatWon(totCurTax) + ' · 예상 기준 ' + Calc.formatWon(totExpTax) + '</p>' +
+      '</section>';
+    });
+    html += '</div>';
+    return html;
   }
 
   /* ============================================================
@@ -770,6 +984,7 @@
       '<b>주급 계산 규칙</b>' +
       '<p>월~금 중 ‘출근 완료’ 일수로 계산해요. 주 1~3일은 하루 45,000원, 주 4~5일은 그 주 모든 날 하루 50,000원이에요. ‘출근 예정’은 예상 주급에만 포함돼요.</p>' +
       '<p>한 주 근무분은 다음 주 수요일에 정산돼요. (예: 3월 2일~6일 근무 → 3월 11일 수요일)</p>' +
+      '<p>주급(총 지급액)에서 3.3% 원천징수 공제 후 입금돼요. (예: 총 225,000원 → 공제 7,425원 → 실입금 217,575원)</p>' +
     '</div>';
     return html;
   }
@@ -785,9 +1000,12 @@
       body = payTiles(live);
       if (live.absentDays) body += '<p class="absent-note">미출근 ' + live.absentDays + '일은 금액에 포함되지 않아요.</p>';
     } else {
+      var tax = Calc.calcWithholding(row.amount);
       body = '<div class="pay-single">' +
-        '<span class="pay-label">' + (status === 'paid' ? '지급한 금액' : '확정된 정산 금액') + '</span>' +
+        '<span class="pay-label">' + (status === 'paid' ? '지급한 총 금액 (세전)' : '확정된 총 지급액 (세전)') + '</span>' +
         '<strong class="pay-amount">' + Calc.formatWon(row.amount) + '</strong>' +
+        '<span class="pay-tax">3.3% 공제 ' + Calc.formatWon(tax.withholding) + '</span>' +
+        '<span class="pay-net">실입금 <b>' + Calc.formatWon(tax.net) + '</b></span>' +
         '<span class="pay-sub">출근 완료 ' + row.workedDays + '일 · 일당 ' + Calc.formatWon(row.dailyRate) + '</span>' +
       '</div>';
     }
@@ -821,6 +1039,7 @@
     } else if (row.status === 'confirmed') {
       note = '<p class="hist-note">정산 확정됨 · 아직 지급 전이에요.</p>';
     }
+    var histTax = Calc.calcWithholding(row.amount);
     return '<div class="card hist-item">' +
       '<div class="hist-top">' +
         '<div><span class="hist-date">' + esc(Calc.formatDateKo(p.payDate)) + ' 지급</span>' +
@@ -831,7 +1050,9 @@
         '<span>출근 <b>' + row.workedDays + '일</b></span>' +
         '<span>일당 <b>' + Calc.formatWon(row.dailyRate) + '</b></span>' +
         '<strong class="hist-amount">' + Calc.formatWon(row.amount) + '</strong>' +
-      '</div>' + note +
+      '</div>' +
+      '<div class="hist-net">총 지급액(세전) ' + Calc.formatWon(histTax.gross) + ' · 3.3% 공제 ' + Calc.formatWon(histTax.withholding) + ' → 실입금 <b>' + Calc.formatWon(histTax.net) + '</b></div>' +
+      note +
     '</div>';
   }
 
@@ -856,16 +1077,22 @@
       '<b>정산 규칙</b>' +
       '<p>‘출근 완료’ 일수로만 계산해요. 주 1~3일은 하루 45,000원, 주 4~5일은 그 주 모든 날 하루 50,000원이에요. ‘출근 예정’은 확정 전 예상에만 보여요.</p>' +
       '<p>한 주(월~금) 근무분은 다음 주 수요일에 지급해요. ‘정산 확정’을 누르면 그 금액이 기록으로 남고, 이후 출근 기록을 바꿔도 금액은 변하지 않아요.</p>' +
+      '<p>주급(총 지급액)에서 3.3% 원천징수 공제 후 입금돼요. (예: 총 225,000원 → 공제 7,425원 → 실입금 217,575원)</p>' +
     '</div>';
     return html;
   }
 
   function viewAdminPaydayCard(p) {
+    var payTax = Calc.calcWithholding(p.total);
     var html = '<section class="card payday-card">' +
       '<div class="pd-head">' +
         '<div><div class="pd-date">' + esc(Calc.formatDateKo(p.payDate)) + '</div>' +
         '<div class="pd-range">근무 기간 · ' + esc(Calc.formatWeekRange(p.weekStart, p.weekEnd)) + '</div></div>' +
-        '<div class="pd-total"><span>전체 지급 합계</span><strong>' + Calc.formatWon(p.total) + '</strong></div>' +
+      '</div>' +
+      '<div class="pay-summary-row">' +
+        '<div class="ps-item"><span>총 지급액 (세전)</span><strong>' + Calc.formatWon(payTax.gross) + '</strong></div>' +
+        '<div class="ps-item tax"><span>3.3% 공제</span><strong>-' + Calc.formatWon(payTax.withholding) + '</strong></div>' +
+        '<div class="ps-item net"><span>실입금액</span><strong>' + Calc.formatWon(payTax.net) + '</strong></div>' +
       '</div>';
     if (!p.rows.length) {
       html += '<p class="empty-msg">이 주에는 아직 등록된 출근 일정이 없어요.</p>';
@@ -879,7 +1106,7 @@
         '<button type="button" class="btn primary block" data-action="confirm-settlement" data-week="' + p.weekStart + '">' +
           (n > 1 ? n + '명 ' : '') + '정산 확정하기 · ' + Calc.formatWon(sum) +
         '</button>' +
-        '<p class="hint center">출근 완료 기준 금액이에요. 확정하면 기록으로 남고 이후 출근 기록이 바뀌어도 금액은 그대로예요.</p>' +
+        '<p class="hint center">출근 완료 기준 총 지급액(세전)이에요. 확정하면 기록으로 남고 이후 출근 기록이 바뀌어도 금액은 그대로예요. 실입금은 3.3% 공제 후 금액이에요.</p>' +
       '</div>';
     }
     html += '</section>';
@@ -888,14 +1115,16 @@
 
   function viewAdminSettleRow(r, p) {
     var st = r.status;
+    var rowTax = Calc.calcWithholding(r.amount);
     var html = '<div class="settle-row st-' + st + '">' +
       '<div class="sr-top"><span class="sr-name">' + esc(r.worker.name) + '</span>' + settleBadge(st) + '</div>' +
       '<div class="sr-grid">' +
         '<div><span class="sr-l">근무 기간</span><span class="sr-v">' + formatRangeShort(p.weekStart, p.weekEnd) + '</span></div>' +
         '<div><span class="sr-l">실제 출근</span><span class="sr-v">' + r.workedDays + '일</span></div>' +
         '<div><span class="sr-l">적용 일당</span><span class="sr-v">' + Calc.formatWon(r.dailyRate) + '</span></div>' +
-        '<div><span class="sr-l">지급액</span><span class="sr-v sr-amount">' + Calc.formatWon(r.amount) + '</span></div>' +
-      '</div>';
+        '<div><span class="sr-l">총 지급액(세전)</span><span class="sr-v sr-amount">' + Calc.formatWon(r.amount) + '</span></div>' +
+      '</div>' +
+      '<div class="sr-net">3.3% 공제 ' + Calc.formatWon(rowTax.withholding) + ' → 실입금 <b>' + Calc.formatWon(rowTax.net) + '</b></div>';
     if (st === 'pending') {
       if (r.live.plannedDays) html += '<div class="sr-note">예정 ' + r.live.plannedDays + '일은 아직 미포함 (출근 완료 기준)</div>';
       if (r.live.absentDays) html += '<div class="sr-note">미출근 ' + r.live.absentDays + '일</div>';
@@ -943,7 +1172,10 @@
     var key = state.sheet.type + ':' + (state.sheet.date || '');
     var same = key === lastSheetKey;
     lastSheetKey = key;
-    var inner = state.sheet.type === 'day' ? viewDaySheet(state.sheet.date) : viewMembersSheet();
+    var inner;
+    if (state.sheet.type === 'day') inner = viewDaySheet(state.sheet.date);
+    else if (state.sheet.type === 'notices') inner = viewNoticesSheet();
+    else inner = viewMembersSheet();
     root.innerHTML = '<div class="overlay' + (same ? ' no-anim' : '') + '" data-overlay="sheet"></div>' +
       '<div class="sheet' + (same ? ' no-anim' : '') + '" role="dialog" aria-modal="true">' + inner + '</div>';
   }
@@ -963,10 +1195,19 @@
         '<button type="button" class="icon-btn" data-action="close-sheet" aria-label="닫기">✕</button>' +
       '</div>';
 
+    var hol = holidayOf(date);
+    if (hol) {
+      html += '<div class="sheet-holiday-banner"><b>휴무</b><span>이 날은 휴무일로 지정돼 있어요' + (hol.reason ? ' · ' + esc(hol.reason) : '') + '</span></div>';
+    }
+
     if (!isAdmin) {
       var row = state.scheduleMap.get(keyOf(state.me.id, date));
+      if (hol) {
+        html += '<p class="empty-msg">휴무일에는 출근 예정을 등록할 수 없어요.</p>';
+        return html;
+      }
       if (!row) {
-        html += '<p class="empty-msg">이 날은 아직 등록한 일정이 없어요.<br>캘린더의 <b>내 출근 가능 날짜</b>에서 선택할 수 있어요.</p>';
+        html += '<p class="empty-msg">이 날은 아직 등록한 일정이 없어요.<br>캘린더의 <b>출근 예정 등록</b>에서 선택할 수 있어요.</p>';
       } else {
         var st = row.status;
         html += '<div class="day-detail st-' + st + '">' +
@@ -1023,6 +1264,44 @@
       '<button type="button" class="btn primary block" data-action="add-schedule" data-date="' + date + '"' + (state.addPick.workerId ? '' : ' disabled') + '>출근 추가하기</button>';
     }
     html += '</div>';
+
+    html += '<div class="holiday-box' + (hol ? ' on' : '') + '">' +
+      '<div class="hb-info"><b>' + (hol ? '휴무일로 지정됨' : '휴무일로 지정') + '</b>' +
+        '<span>' + (hol ? '해제하면 알바생이 다시 이 날을 출근 예정으로 선택할 수 있어요.' : '지정하면 이 날의 출근 예정은 취소되고, 알바생은 이 날을 선택할 수 없어요.') + '</span></div>' +
+      '<button type="button" class="btn ' + (hol ? 'ghost' : 'soft') + ' small" data-action="toggle-holiday" data-date="' + date + '">' + (hol ? '휴무일 해제' : '휴무일로 지정') + '</button>' +
+    '</div>';
+    return html;
+  }
+
+  function viewNoticesSheet() {
+    var notices = state.notices.slice().sort(function (a, b) {
+      if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
+      return a.id < b.id ? 1 : -1;
+    });
+    var html = '<div class="sheet-grab"></div>' +
+      '<div class="sheet-head">' +
+        '<div><h2>공지사항</h2><span class="hint">캘린더 맨 위에 최신 공개 공지 최대 2건이 보여요</span></div>' +
+        '<button type="button" class="icon-btn" data-action="close-sheet" aria-label="닫기">✕</button>' +
+      '</div>';
+    html += '<button type="button" class="btn primary block big" data-action="notice-new">+ 새 공지 작성</button>';
+    html += '<ul class="notice-list">';
+    if (!notices.length) {
+      html += '<li class="notice-empty">아직 공지가 없어요. 위의 <b>새 공지 작성</b>으로 첫 공지를 남겨보세요.</li>';
+    } else {
+      notices.forEach(function (n) {
+        var dt = isoToLocalYMD(n.updated_at || n.created_at);
+        html += '<li class="notice-item' + (n.active ? '' : ' off') + '">' +
+          '<div class="ni-top"><span class="badge ' + (n.active ? 'ni-on' : 'ni-off') + '">' + (n.active ? '공개 중' : '숨김') + '</span>' +
+            '<span class="ni-date">' + (dt ? esc(Calc.formatDateKo(dt)) : '') + '</span></div>' +
+          '<p class="ni-content">' + esc(n.content) + '</p>' +
+          '<div class="ni-actions">' +
+            '<button type="button" class="btn ghost tiny" data-action="notice-edit" data-id="' + esc(n.id) + '">수정</button>' +
+            '<button type="button" class="btn ' + (n.active ? 'ghost' : 'soft') + ' tiny" data-action="notice-toggle-active" data-id="' + esc(n.id) + '" data-active="' + (n.active ? '0' : '1') + '">' + (n.active ? '숨기기' : '다시 공개') + '</button>' +
+          '</div>' +
+        '</li>';
+      });
+    }
+    html += '</ul>';
     return html;
   }
 
@@ -1082,10 +1361,15 @@
     if (!m) { root.innerHTML = ''; return; }
     var inner;
     if (m.kind === 'prompt') {
+      var fieldHtml;
+      if (m.multiline) {
+        fieldHtml = '<textarea id="prompt-input" rows="4" maxlength="' + (m.maxlength || 200) + '" placeholder="' + esc(m.placeholder || '') + '">' + esc(m.value || '') + '</textarea>';
+      } else {
+        fieldHtml = '<input id="prompt-input" type="text" maxlength="' + (m.maxlength || 40) + '" autocomplete="off" value="' + esc(m.value || '') + '" placeholder="' + esc(m.placeholder || '') + '">';
+      }
       inner = '<form id="prompt-form" novalidate>' +
         '<h3 class="modal-title">' + esc(m.title) + '</h3>' +
-        '<label class="field"><span>' + esc(m.label || '') + '</span>' +
-          '<input id="prompt-input" type="text" maxlength="40" autocomplete="off" value="' + esc(m.value || '') + '" placeholder="' + esc(m.placeholder || '') + '">' +
+        '<label class="field"><span>' + esc(m.label || '') + '</span>' + fieldHtml +
         '</label>' +
         '<div class="modal-actions">' +
           '<button type="button" class="btn ghost" data-action="confirm-cancel">취소</button>' +
@@ -1155,10 +1439,15 @@
     });
   }
 
-  async function gotoWeek(ws) {
-    state.weekStart = Calc.getMonday(ws);
+  async function gotoMonth(monthKey) {
+    var key = Calc.normalizeMonthKey(monthKey);
+    state.month = key;
+    var grid = Calc.getMonthGrid(key);
     try {
-      await ensureRange(state.weekStart, Calc.addDays(state.weekStart, 4));
+      await Promise.all([
+        ensureRange(grid.start, grid.end),
+        ensureHolidayRange(grid.start, grid.end)
+      ]);
     } catch (err) {
       toast(Store.friendlyError(err), 'error');
     }
@@ -1173,20 +1462,26 @@
   }
 
   async function savePlan(el) {
-    var days = Calc.getWeekDays(state.weekStart);
-    var meId = state.me.id;
-    var planned = days.filter(function (d) {
-      var r = state.scheduleMap.get(keyOf(meId, d));
-      return r && r.status === 'planned';
-    });
-    var toAdd = days.filter(function (d) { return state.selection.has(d) && planned.indexOf(d) === -1; });
-    var toRemove = planned.filter(function (d) { return !state.selection.has(d); });
+    if (state.me.role !== 'worker') return;
+    var diff = workerPlanDiff();
+    var toAdd = diff.toAdd.slice();
+    var toRemove = diff.toRemove.slice();
     if (!toAdd.length && !toRemove.length) return;
+    // 휴무일은 저장 단계에서도 막는다 (혹시 그사이 휴무일로 바뀐 경우)
+    var holidayAdds = toAdd.filter(function (d) { return isHoliday(d); });
+    if (holidayAdds.length) {
+      holidayAdds.forEach(function (d) { state.selection.delete(d); });
+      render('keep');
+      toast('휴무일로 지정된 날은 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(holidayAdds[0]) + ')', 'error', 3600);
+      return;
+    }
+    var meId = state.me.id;
     if (el) { el.disabled = true; el.textContent = '저장 중…'; }
     try {
       if (toAdd.length) await state.backend.addPlanned(meId, toAdd, meId);
       if (toRemove.length) await state.backend.deletePlanned(meId, toRemove);
       await refreshData();
+      sanitizeSelection();
       resetSelection();
       render('keep');
       var msg;
@@ -1197,6 +1492,135 @@
     } catch (err) {
       try { await refreshData(); resetSelection(); } catch (e2) { /* 무시 */ }
       render('keep');
+      toast(Store.friendlyError(err), 'error');
+    }
+  }
+
+  async function handleDayTap(date) {
+    var isAdmin = state.me.role === 'admin';
+    if (isAdmin) {
+      if (state.holidayMode) { await doToggleHoliday(date); return; }
+      openSheet({ type: 'day', date: date });
+      return;
+    }
+    if (isHoliday(date)) {
+      toast('휴무일로 지정된 날은 출근 예정으로 선택할 수 없어요.', 'error');
+      return;
+    }
+    if (Calc.getISODow(date) >= 6) {
+      toast('출근일은 월요일~금요일만 선택할 수 있어요.', 'error');
+      return;
+    }
+    var row = state.scheduleMap.get(keyOf(state.me.id, date));
+    if (row && (row.status === 'completed' || row.status === 'absent')) {
+      toast('관리자가 ‘' + Calc.statusLabel(row.status) + '’로 확정한 날은 바꿀 수 없어요.', 'error');
+      return;
+    }
+    if (state.selection.has(date)) state.selection.delete(date);
+    else state.selection.add(date);
+    render('keep');
+  }
+
+  function toggleHolidayMode() {
+    if (state.me.role !== 'admin') return;
+    state.holidayMode = !state.holidayMode;
+    render('keep');
+    toast(state.holidayMode ? '휴무일 관리 모드를 켰어요. 날짜를 탭해 보세요.' : '휴무일 관리 모드를 껐어요.');
+  }
+
+  async function doToastThenRender(message) {
+    render('keep');
+    renderSheet();
+    toast(message);
+  }
+
+  async function doToggleHoliday(date) {
+    if (state.me.role !== 'admin') return;
+    var hol = isHoliday(date);
+    if (hol) {
+      await state.backend.removeHoliday(date);
+      await refreshData();
+      await doToastThenRender(Calc.formatDateKo(date) + ' 휴무일을 해제했어요.');
+      return;
+    }
+    // 그 날의 '출근 예정'은 자동 취소 (완료/미출근 기록은 유지)
+    var plannedRows = [];
+    state.profiles.forEach(function (p) {
+      var r = state.scheduleMap.get(keyOf(p.id, date));
+      if (r && r.status === 'planned') plannedRows.push(r);
+    });
+    await state.backend.addHoliday(date, '');
+    for (var i = 0; i < plannedRows.length; i++) {
+      try { await state.backend.deleteSchedule(plannedRows[i].id); } catch (e) { /* 이미 지워졌으면 무시 */ }
+    }
+    await refreshData();
+    sanitizeSelection();
+    await doToastThenRender(Calc.formatDateKo(date) + ' 휴무일로 지정했어요.' +
+      (plannedRows.length ? ' 출근 예정 ' + plannedRows.length + '건은 취소했어요.' : ''));
+  }
+
+  function openNotices() { openSheet({ type: 'notices' }); }
+
+  function openNoticeNewPrompt() {
+    openPrompt({
+      title: '새 공지 작성',
+      label: '공지 내용 (최대 200자)',
+      multiline: true,
+      maxlength: 200,
+      value: '',
+      placeholder: '예: 이번 주 금요일은 휴무일이에요.',
+      confirmText: '공지 올리기',
+      onSubmit: async function (val) {
+        var text = String(val || '').trim();
+        if (!text) { toast('공지 내용을 입력해 주세요.', 'error'); return false; }
+        if (text.length > 500) { toast('공지는 500자 이하로 입력해 주세요.', 'error'); return false; }
+        await state.backend.addNotice(text, state.me.id);
+        await refreshData();
+        render('keep');
+        renderSheet();
+        toast('공지를 올렸어요.');
+        return true;
+      }
+    });
+  }
+
+  function openNoticeEditPrompt(id) {
+    var n = state.notices.find(function (x) { return x.id === id; });
+    if (!n) { toast('공지를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.', 'error'); return; }
+    openPrompt({
+      title: '공지 수정',
+      label: '공지 내용 (최대 200자)',
+      multiline: true,
+      maxlength: 200,
+      value: n.content,
+      placeholder: '공지 내용을 입력하세요.',
+      confirmText: '수정 저장',
+      onSubmit: async function (val) {
+        var text = String(val || '').trim();
+        if (!text) { toast('공지 내용을 입력해 주세요.', 'error'); return false; }
+        if (text.length > 500) { toast('공지는 500자 이하로 입력해 주세요.', 'error'); return false; }
+        await state.backend.updateNotice(id, text);
+        await refreshData();
+        render('keep');
+        renderSheet();
+        toast('공지를 고쳤어요.');
+        return true;
+      }
+    });
+  }
+
+  async function doNoticeToggleActive(el) {
+    var id = el.dataset.id;
+    var active = el.dataset.active === '1';
+    el.disabled = true;
+    try {
+      await state.backend.setNoticeActive(id, active);
+      await refreshData();
+      render('keep');
+      renderSheet();
+      toast(active ? '공지를 다시 공개했어요.' : '공지를 숨겼어요. 알바생 화면에는 보이지 않아요.');
+    } catch (err) {
+      renderSheet();
       toast(Store.friendlyError(err), 'error');
     }
   }
@@ -1279,6 +1703,7 @@
       .filter(function (r) { return !r.hasSettlement && r.live.completedDays > 0; });
     if (!rows.length) { toast('확정할 알바생이 없어요.', 'error'); return; }
     var total = rows.reduce(function (s, r) { return s + r.amount; }, 0);
+    var totalTax = Calc.calcWithholding(total);
     var listHtml = rows.map(function (r) {
       return '<div class="confirm-row"><span>' + esc(r.worker.name) + ' · ' + r.workedDays + '일 × ' + Calc.formatWon(r.dailyRate) + '</span><b>' + Calc.formatWon(r.amount) + '</b></div>';
     }).join('');
@@ -1286,9 +1711,11 @@
       title: Calc.formatDateKo(info.payDate) + ' 정산 확정',
       html: '<p>근무 기간 ' + esc(Calc.formatWeekRange(info.weekStart, info.weekEnd)) + '</p>' +
         '<div class="confirm-list">' + listHtml +
-          '<div class="confirm-row total"><span>합계</span><b>' + Calc.formatWon(total) + '</b></div>' +
+          '<div class="confirm-row total"><span>총 지급액 (세전)</span><b>' + Calc.formatWon(total) + '</b></div>' +
+          '<div class="confirm-row"><span>3.3% 공제</span><b>-' + Calc.formatWon(totalTax.withholding) + '</b></div>' +
+          '<div class="confirm-row total net"><span>실입금액</span><b>' + Calc.formatWon(totalTax.net) + '</b></div>' +
         '</div>' +
-        '<p class="hint">확정하면 이 금액이 기록으로 남고, 이후 출근 기록을 바꿔도 금액은 변하지 않아요.</p>',
+        '<p class="hint">확정하면 총 지급액(세전)이 기록으로 남고, 이후 출근 기록을 바꿔도 금액은 변하지 않아요. 주급에서 3.3% 원천징수 공제 후 입금돼요.</p>',
       confirmText: '정산 확정하기', cancelText: '취소',
       onConfirm: async function () {
         var nowIso = new Date().toISOString();
@@ -1378,7 +1805,7 @@
 
   function exitDemo() {
     writeDemoFlag(false);
-    try { window.localStorage.removeItem('alba_demo_v2'); } catch (e) { /* 무시 */ }
+    try { window.localStorage.removeItem('alba_demo_v3'); } catch (e) { /* 무시 */ }
     state.demo = false;
     state.backend = null;
     state.me = null;
@@ -1411,20 +1838,15 @@
     'open-members': function () { openSheet({ type: 'members' }); },
     'close-sheet': function () { closeSheet(); },
     'switch-tab': function (el) { switchTab(el.dataset.tab); },
-    'week-goto': function (el) { safe(gotoWeek(Calc.addDays(Calc.getMonday(Calc.todayStr()), 7 * Number(el.dataset.offset)))); },
-    'week-move': function (el) { safe(gotoWeek(Calc.addDays(state.weekStart, 7 * Number(el.dataset.delta)))); },
-    'open-day': function (el) { openSheet({ type: 'day', date: el.dataset.date }); },
-    'pick-day': function (el) {
-      var date = el.dataset.date;
-      var row = state.scheduleMap.get(keyOf(state.me.id, date));
-      if (row && (row.status === 'completed' || row.status === 'absent')) {
-        toast('관리자가 ‘' + Calc.statusLabel(row.status) + '’로 확정한 날은 바꿀 수 없어요.', 'error');
-        return;
-      }
-      if (state.selection.has(date)) state.selection.delete(date);
-      else state.selection.add(date);
-      render('keep');
-    },
+    'month-goto': function (el) { safe(gotoMonth(Calc.shiftMonth(Calc.getMonthKey(Calc.todayStr()), Number(el.dataset.offset)))); },
+    'month-move': function (el) { safe(gotoMonth(Calc.shiftMonth(state.month, Number(el.dataset.delta)))); },
+    'day-tap': function (el) { safe(handleDayTap(el.dataset.date)); },
+    'toggle-holiday-mode': function () { toggleHolidayMode(); },
+    'toggle-holiday': function (el) { safe(doToggleHoliday(el.dataset.date)); },
+    'open-notices': function () { openNotices(); },
+    'notice-new': function () { openNoticeNewPrompt(); },
+    'notice-edit': function (el) { openNoticeEditPrompt(el.dataset.id); },
+    'notice-toggle-active': function (el) { safe(doNoticeToggleActive(el)); },
     'save-plan': function (el) { safe(savePlan(el)); },
     'cancel-my-plan': function (el) { safe(cancelMyPlan(el.dataset.date)); },
     'set-status': function (el) { safe(doSetStatus(el)); },

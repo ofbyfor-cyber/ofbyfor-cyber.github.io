@@ -180,6 +180,70 @@
         var res = await sb.from('profiles').update({ name: name }).eq('id', id).select('id');
         if (res.error) fail(res.error);
         if (!res.data || res.data.length === 0) throw userError('이름을 바꿀 수 없어요.');
+      },
+
+      // 휴무일: 로그인한 모든 구성원 조회 가능
+      async listHolidays(from, to) {
+        var res = await sb.from('holidays')
+          .select('date,reason,created_at')
+          .gte('date', from).lte('date', to)
+          .order('date', { ascending: true });
+        if (res.error) fail(res.error);
+        return res.data || [];
+      },
+
+      // 관리자: 휴무일 지정(같은 날짜면 이유 갱신)
+      async addHoliday(date, reason) {
+        var row = { date: date };
+        if (reason != null && String(reason).trim()) row.reason = String(reason).trim();
+        var res = await sb.from('holidays').upsert(row, { onConflict: 'date' }).select('date,reason,created_at');
+        if (res.error) fail(res.error);
+        return res.data && res.data[0];
+      },
+
+      // 관리자: 휴무일 해제
+      async removeHoliday(date) {
+        var res = await sb.from('holidays').delete().eq('date', date).select('date');
+        if (res.error) fail(res.error);
+        return { removed: res.data ? res.data.length : 0 };
+      },
+
+      // 공지사항: 로그인한 구성원 조회 (알바생은 RLS로 active=true만 내려옴)
+      async listNotices() {
+        var res = await sb.from('notices')
+          .select('id,content,author_id,created_at,updated_at,active')
+          .order('created_at', { ascending: false });
+        if (res.error) fail(res.error);
+        return res.data || [];
+      },
+
+      // 관리자: 공지 작성
+      async addNotice(content, authorId) {
+        var res = await sb.from('notices')
+          .insert({ content: content, author_id: authorId || null, active: true })
+          .select('id,content,author_id,created_at,updated_at,active');
+        if (res.error) fail(res.error);
+        return res.data && res.data[0];
+      },
+
+      // 관리자: 공지 내용 수정
+      async updateNotice(id, content) {
+        var res = await sb.from('notices')
+          .update({ content: content })
+          .eq('id', id)
+          .select('id,content,author_id,created_at,updated_at,active');
+        if (res.error) fail(res.error);
+        return res.data && res.data[0];
+      },
+
+      // 관리자: 공지 공개/숨김
+      async setNoticeActive(id, active) {
+        var res = await sb.from('notices')
+          .update({ active: !!active })
+          .eq('id', id)
+          .select('id,content,author_id,created_at,updated_at,active');
+        if (res.error) fail(res.error);
+        return res.data && res.data[0];
       }
     };
   }
@@ -188,7 +252,7 @@
    * 데모(체험) 백엔드 — localStorage 저장, 실제 서비스 데이터 아님
    * ============================================================ */
   function createDemoBackend() {
-    var STORE_KEY = 'alba_demo_v2';
+    var STORE_KEY = 'alba_demo_v3';
     var DEMO_ACCOUNTS = [
       { loginId: 'admin', password: '1234', userId: 'demo-admin', label: '관리자' },
       { loginId: 'minji', password: '1234', userId: 'demo-w1', label: '알바생' },
@@ -267,7 +331,45 @@
       addSettled('demo-w2', prev2Mon, 5, 'paid');
       addSettled('demo-w3', prev2Mon, 2, 'paid');
 
-      return { profiles: demoProfiles(), schedules: schedules, settlements: settlements, session: null };
+      // ---- 휴무일 (이번 달에 보이는 평일 하루) ----
+      var holidays = [];
+      var todayMonth = Calc.getMonthKey(today);
+      var weekFri = Calc.addDays(mon, 4);
+      var grid = Calc.getMonthGrid(todayMonth);
+      for (var gi = 0; gi < grid.weeks.length && !holidays.length; gi++) {
+        for (var di = 0; di < grid.weeks[gi].length; di++) {
+          var hd = grid.weeks[gi][di];
+          if (Calc.getMonthKey(hd) === todayMonth && Calc.isWeekday(hd) && hd >= today && hd > weekFri) {
+            holidays.push({ date: hd, reason: '데모 휴무일', created_at: nowIso() });
+            break;
+          }
+        }
+      }
+      if (!holidays.length) {
+        for (var gj = grid.weeks.length - 1; gj >= 0 && !holidays.length; gj--) {
+          for (var dj = grid.weeks[gj].length - 1; dj >= 0; dj--) {
+            var hd2 = grid.weeks[gj][dj];
+            if (Calc.getMonthKey(hd2) === todayMonth && Calc.isWeekday(hd2) && hd2 < Calc.addDays(prev2Mon, 0)) {
+              holidays.push({ date: hd2, reason: '데모 휴무일', created_at: nowIso() });
+              break;
+            }
+          }
+        }
+      }
+
+      // ---- 공지사항 (최신 1건) ----
+      var notices = [
+        {
+          id: 'demo-n1',
+          content: '휴무일에는 출근 예정을 등록할 수 없어요. 캘린더에서 휴무 표시를 꼭 확인해 주세요!',
+          author_id: 'demo-admin',
+          created_at: nowIso(),
+          updated_at: nowIso(),
+          active: true
+        }
+      ];
+
+      return { profiles: demoProfiles(), schedules: schedules, settlements: settlements, holidays: holidays, notices: notices, session: null };
     }
 
     function load() {
@@ -275,7 +377,11 @@
         var raw = root.localStorage.getItem(STORE_KEY);
         if (raw) {
           var data = JSON.parse(raw);
-          if (data && data.profiles && data.schedules && data.settlements) return data;
+          if (data && data.profiles && data.schedules && data.settlements) {
+            if (!Array.isArray(data.holidays)) data.holidays = [];
+            if (!Array.isArray(data.notices)) data.notices = [];
+            return data;
+          }
         }
       } catch (e) { /* 깨진 저장값이면 새로 만든다 */ }
       var fresh = seedData();
@@ -357,6 +463,14 @@
         data = load();
         var myId = data.session && data.session.userId;
         if (myId !== workerId) throw userError('본인 일정만 등록할 수 있어요.');
+        var blocked = (dates || []).filter(function (d) {
+          return data.holidays.some(function (h) { return h.date === d; });
+        });
+        if (blocked.length) {
+          throw userError('휴무일로 지정된 날은 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(blocked[0]) + ')', 'HOLIDAY');
+        }
+        var weekend = (dates || []).filter(function (d) { return !Calc.isWeekday(d); });
+        if (weekend.length) throw userError('출근일은 월요일~금요일만 고를 수 있어요.');
         var added = 0;
         (dates || []).forEach(function (d) {
           var exists = data.schedules.some(function (s) { return s.worker_id === workerId && s.work_date === d; });
@@ -444,6 +558,95 @@
         if (!p) throw userError('구성원을 찾을 수 없어요.');
         p.name = name;
         save(data);
+      },
+
+      /* ---------- 휴무일 (데모) ---------- */
+      async listHolidays(from, to) {
+        data = load();
+        return data.holidays
+          .filter(function (h) { return h.date >= from && h.date <= to; })
+          .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+      },
+
+      async addHoliday(date, reason) {
+        data = load();
+        if (!isAdmin(data)) throw userError('관리자만 휴무일을 지정할 수 있어요.');
+        Calc.getISODow(date); // 날짜 형식 검증
+        var text = reason == null ? null : String(reason).trim();
+        var found = data.holidays.find(function (h) { return h.date === date; });
+        if (found) {
+          if (text !== null) found.reason = text || null;
+        } else {
+          data.holidays.push({ date: date, reason: text ? text : null, created_at: nowIso() });
+        }
+        save(data);
+        return { date: date };
+      },
+
+      async removeHoliday(date) {
+        data = load();
+        if (!isAdmin(data)) throw userError('관리자만 휴무일을 해제할 수 있어요.');
+        var before = data.holidays.length;
+        data.holidays = data.holidays.filter(function (h) { return h.date !== date; });
+        save(data);
+        return { removed: before - data.holidays.length };
+      },
+
+      /* ---------- 공지사항 (데모) ---------- */
+      async listNotices() {
+        data = load();
+        var admin = isAdmin(data);
+        return data.notices
+          .filter(function (n) { return admin || n.active; })
+          .slice()
+          .sort(function (a, b) {
+            if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
+            return a.id < b.id ? 1 : -1;
+          });
+      },
+
+      async addNotice(content, authorId) {
+        data = load();
+        if (!isAdmin(data)) throw userError('관리자만 공지를 쓸 수 있어요.');
+        var text = String(content == null ? '' : content).trim();
+        if (!text) throw userError('공지 내용을 입력해 주세요.');
+        if (text.length > 500) throw userError('공지는 500자 이하로 입력해 주세요.');
+        var row = {
+          id: uid('demo-n'),
+          content: text,
+          author_id: authorId || (data.session && data.session.userId) || null,
+          created_at: nowIso(),
+          updated_at: nowIso(),
+          active: true
+        };
+        data.notices.push(row);
+        save(data);
+        return row;
+      },
+
+      async updateNotice(id, content) {
+        data = load();
+        if (!isAdmin(data)) throw userError('관리자만 공지를 고칠 수 있어요.');
+        var text = String(content == null ? '' : content).trim();
+        if (!text) throw userError('공지 내용을 입력해 주세요.');
+        if (text.length > 500) throw userError('공지는 500자 이하로 입력해 주세요.');
+        var row = data.notices.find(function (n) { return n.id === id; });
+        if (!row) throw userError('공지를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.');
+        row.content = text;
+        row.updated_at = nowIso();
+        save(data);
+        return row;
+      },
+
+      async setNoticeActive(id, active) {
+        data = load();
+        if (!isAdmin(data)) throw userError('관리자만 공지를 바꿀 수 있어요.');
+        var row = data.notices.find(function (n) { return n.id === id; });
+        if (!row) throw userError('공지를 찾을 수 없어요. 새로고침 후 다시 시도해 주세요.');
+        row.active = !!active;
+        row.updated_at = nowIso();
+        save(data);
+        return row;
       },
 
       /** 데모 데이터를 처음 상태로 되돌리기 (체험 모드 전용) */

@@ -17,6 +17,7 @@
   var DAILY_RATE_LOW = 45000;   // 주 1~3일 출근: 하루 45,000원
   var DAILY_RATE_HIGH = 50000;  // 주 4~5일 출근: 그 주 모든 날 하루 50,000원
   var MAX_WORK_DAYS = 5;        // 월~금
+  var WITHHOLDING_RATE = 0.033; // 원천징수 3.3% (총 지급액에서 한 번만 계산)
 
   var STATUS_META = {
     planned:   { label: '출근 예정', short: '예정',   tone: 'planned' },
@@ -48,11 +49,35 @@
     return workedDays <= 3 ? DAILY_RATE_LOW : DAILY_RATE_HIGH;
   }
 
-  /** 주급: {workedDays, dailyRate, amount} */
+  /**
+   * 3.3% 원천징수: 총 지급액(gross)에서 한 번만 계산한다.
+   * withholding = round(gross * 0.033), net = gross - withholding (원 단위 정수)
+   */
+  function calcWithholding(gross) {
+    var g = Math.max(0, Math.round(Number(gross) || 0));
+    var withholding = Math.round(g * WITHHOLDING_RATE);
+    return {
+      gross: g,
+      withholding: withholding,
+      net: g - withholding,
+      rate: WITHHOLDING_RATE
+    };
+  }
+
+  /** 주급: {workedDays, dailyRate, amount, gross, withholding, net} */
   function calcWeeklyPay(workedDays) {
     assertWorkDays(workedDays);
     var dailyRate = calcDailyRate(workedDays);
-    return { workedDays: workedDays, dailyRate: dailyRate, amount: workedDays * dailyRate };
+    var amount = workedDays * dailyRate;
+    var tax = calcWithholding(amount);
+    return {
+      workedDays: workedDays,
+      dailyRate: dailyRate,
+      amount: amount,           // 기존 호환·DB 스냅샷용 = 총 지급액(세전)
+      gross: tax.gross,         // 총 지급액(세전)
+      withholding: tax.withholding, // 3.3% 공제액
+      net: tax.net              // 실입금액(세후)
+    };
   }
 
   /**
@@ -217,6 +242,107 @@
     return '';
   }
 
+  /** 오늘이 속한 달(YYYY-MM) 기준 상대 라벨 */
+  function getRelativeMonthLabel(monthValue, today) {
+    var t = today || todayStr();
+    var thisKey = getMonthKey(t);
+    var key = normalizeMonthKey(monthValue);
+    if (key === thisKey) return '이번 달';
+    if (key === shiftMonth(thisKey, 1)) return '다음 달';
+    if (key === shiftMonth(thisKey, -1)) return '지난 달';
+    return '';
+  }
+
+  /* ---------- 월간 캘린더 유틸 ---------- */
+  /** 'YYYY-MM-DD' → 'YYYY-MM' */
+  function getMonthKey(dateStr) {
+    var dt = toUTCDate(dateStr);
+    return dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1);
+  }
+
+  /** 'YYYY-MM' (또는 'YYYY-MM-DD')을 검증해 'YYYY-MM' 으로 */
+  function normalizeMonthKey(value) {
+    var s = String(value == null ? '' : value).trim();
+    var m = /^(\d{4})-(\d{2})$/.exec(s);
+    if (m) {
+      var mo = Number(m[2]);
+      if (mo < 1 || mo > 12) throw new RangeError('존재하지 않는 월이에요: ' + value);
+      return s;
+    }
+    if (/^(\d{4})-(\d{2})-(\d{2})$/.test(s)) return getMonthKey(s);
+    throw new TypeError('월 형식이 올바르지 않아요 (YYYY-MM): ' + value);
+  }
+
+  /** 한 달 정보: {key, year, month, daysCount, monthStart, monthEnd} */
+  function getMonthInfo(value) {
+    var key = normalizeMonthKey(value);
+    var year = Number(key.slice(0, 4));
+    var month = Number(key.slice(5, 7));
+    var lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return {
+      key: key,
+      year: year,
+      month: month,
+      daysCount: lastDay,
+      monthStart: key + '-01',
+      monthEnd: key + '-' + pad2(lastDay)
+    };
+  }
+
+  /** 달 이동: shiftMonth('2026-12', 1) → '2027-01' */
+  function shiftMonth(value, delta) {
+    var info = getMonthInfo(value);
+    var idx = info.year * 12 + (info.month - 1) + Number(delta || 0);
+    var y = Math.floor(idx / 12);
+    var m = idx % 12;
+    if (m < 0) { m += 12; y -= 1; }
+    return y + '-' + pad2(m + 1);
+  }
+
+  /** 이 달이 걸친 주들의 월요일 배열 */
+  function getMonthWeeks(value) {
+    var info = getMonthInfo(value);
+    var lastMon = getMonday(info.monthEnd);
+    var weeks = [];
+    var cur = getMonday(info.monthStart);
+    while (cur <= lastMon) {
+      weeks.push(cur);
+      cur = addDays(cur, 7);
+    }
+    return weeks;
+  }
+
+  /**
+   * 월간 캘린더 그리드 (월요일 시작, 7열).
+   * { key, year, month, monthStart, monthEnd, start, end, weeks: [[일요일...7일]...] }
+   */
+  function getMonthGrid(value) {
+    var info = getMonthInfo(value);
+    var weekMons = getMonthWeeks(info.key);
+    var weeks = weekMons.map(function (mon) {
+      return [0, 1, 2, 3, 4, 5, 6].map(function (i) { return addDays(mon, i); });
+    });
+    return {
+      key: info.key,
+      year: info.year,
+      month: info.month,
+      monthStart: info.monthStart,
+      monthEnd: info.monthEnd,
+      start: weekMons[0],
+      end: addDays(weekMons[weekMons.length - 1], 6),
+      weeks: weeks
+    };
+  }
+
+  function isSameMonth(dateStr, monthValue) {
+    return getMonthKey(dateStr) === normalizeMonthKey(monthValue);
+  }
+
+  function formatMonthKo(value) {
+    var info = getMonthInfo(value);
+    return info.year + '년 ' + info.month + '월';
+  }
+
   /* ---------- 표시용 포맷 ---------- */
   function formatWon(n) {
     var num = Number(n || 0);
@@ -274,11 +400,13 @@
   return {
     DAILY_RATE_LOW: DAILY_RATE_LOW,
     DAILY_RATE_HIGH: DAILY_RATE_HIGH,
+    WITHHOLDING_RATE: WITHHOLDING_RATE,
     STATUS_META: STATUS_META,
     SETTLEMENT_STATUS_META: SETTLEMENT_STATUS_META,
     WEEKDAY_KO: WEEKDAY_KO,
 
     calcDailyRate: calcDailyRate,
+    calcWithholding: calcWithholding,
     calcWeeklyPay: calcWeeklyPay,
     summarizeWeek: summarizeWeek,
     buildSettlementRow: buildSettlementRow,
@@ -299,6 +427,16 @@
     getNextPayDate: getNextPayDate,
     getNextSettlement: getNextSettlement,
     getRelativeWeekLabel: getRelativeWeekLabel,
+    getRelativeMonthLabel: getRelativeMonthLabel,
+
+    getMonthKey: getMonthKey,
+    normalizeMonthKey: normalizeMonthKey,
+    getMonthInfo: getMonthInfo,
+    shiftMonth: shiftMonth,
+    getMonthWeeks: getMonthWeeks,
+    getMonthGrid: getMonthGrid,
+    isSameMonth: isSameMonth,
+    formatMonthKo: formatMonthKo,
 
     formatWon: formatWon,
     formatDateKo: formatDateKo,

@@ -12,8 +12,8 @@
  * 값이 비어 있으면 앱은 안내 화면과 '데모(체험) 모드'로만 동작합니다.
  * ============================================================ */
 window.ALBA_CONFIG = {
-  supabaseUrl: "",      // 예: "https://abcdefghijklm.supabase.co"
-  supabaseAnonKey: "",  // 예: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  supabaseUrl: "https://qgxqrzatfyboiadkxlmm.supabase.co",      // alba-calendar 프로젝트 (Northeast Asia · Seoul)
+  supabaseAnonKey: "sb_publishable__coPfvVNOS9XGlazNJ5Jmw_IyVd-tyH",  // Publishable key (프론트엔드 공개용 · RLS로 보호)
 
   // 알바생이 '아이디'만 입력했을 때 뒤에 붙는 이메일 도메인
   // 예) 아이디 minji → minji@alba.local 로 로그인

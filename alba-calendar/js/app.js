@@ -103,8 +103,24 @@
     var p = state.profiles.find(function (x) { return x.id === id; });
     return p ? p.name : '알바생';
   }
-  function isHoliday(date) { return state.holidays.has(date); }
+  // 휴무 처리되는 날 = 관리자가 지정한 휴무일 또는 대한민국 법정 공휴일(자동 휴무)
+  function isHoliday(date) { return state.holidays.has(date) || !!Calc.getPublicHoliday(date); }
   function holidayOf(date) { return state.holidays.get(date) || null; }
+  function publicHolidayOf(date) { return Calc.getPublicHoliday(date); }
+  // 셀 태그 HTML: 공휴일은 공휴일 이름, 관리자 지정 휴무일은 '휴무'
+  function holidayTagHtml(date) {
+    var pub = publicHolidayOf(date);
+    if (pub) {
+      var shortName = Calc.getPublicHolidayShort(date) || pub;
+      return '<span class="cal-tag hol pub" title="' + esc('공휴일 · ' + pub) + '">' + esc(shortName) + '</span>';
+    }
+    return '<span class="cal-tag hol">휴무</span>';
+  }
+  function holidayAriaSuffix(date) {
+    var pub = publicHolidayOf(date);
+    if (pub) return ' 공휴일 ' + pub;
+    return state.holidays.has(date) ? ' 휴무' : '';
+  }
   function activeNotices() {
     return state.notices.filter(function (n) { return n.active !== false; });
   }
@@ -365,6 +381,7 @@
       state.loginError = '';
       await loadAll();
       resetSelection();
+      sanitizeSelection();
       state.mode = 'app';
       renderSheet();
       renderModal();
@@ -604,7 +621,7 @@
     if (isAdmin && state.holidayMode) {
       html += '<div class="holiday-mode-banner" role="status">' +
         '<b>휴무일 관리 모드</b>' +
-        '<span>날짜를 탭하면 휴무일로 지정하거나 해제해요. 알바생은 그 날을 출근 예정으로 등록할 수 없어요.</span>' +
+        '<span>날짜를 탭하면 휴무일로 지정하거나 해제해요. 법정 공휴일은 자동 휴무이고, 알바생은 휴무일·공휴일을 출근 예정으로 등록할 수 없어요.</span>' +
       '</div>';
     }
     return html;
@@ -672,17 +689,19 @@
     var dow = Calc.getISODow(date);
     var weekend = dow >= 6;
     var hol = isHoliday(date);
+    var isPubHol = !!publicHolidayOf(date);
     var cls = ['cal-cell'];
     if (!inMonth) cls.push('other-month');
     if (weekend) cls.push('weekend'); else cls.push('weekday');
     if (date === today) cls.push('today');
     if (hol) cls.push('holiday');
+    if (isPubHol) cls.push('pub-holiday');
     var mark = '';
     if (isAdmin) {
       var entries = getEntriesForDate(date);
       if (entries.length) cls.push('has-entries');
       if (hol) {
-        mark = '<span class="cal-tag hol">휴무</span>';
+        mark = holidayTagHtml(date);
       } else if (entries.length) {
         var counts = { completed: 0, planned: 0, absent: 0 };
         entries.forEach(function (e) { counts[e.row.status] = (counts[e.row.status] || 0) + 1; });
@@ -699,7 +718,7 @@
       var locked = !!row && (row.status === 'completed' || row.status === 'absent');
       var selected = state.selection.has(date);
       if (hol) {
-        mark = '<span class="cal-tag hol">휴무</span>';
+        mark = holidayTagHtml(date);
       } else if (locked) {
         cls.push('locked', 'st-' + row.status);
         mark = '<span class="cal-tag st-' + row.status + '">' + (row.status === 'completed' ? '완료' : '미출근') + '</span>';
@@ -716,7 +735,7 @@
         }
       }
     }
-    return '<button type="button" class="' + cls.join(' ') + '" data-action="day-tap" data-date="' + date + '" aria-label="' + esc(Calc.formatDateKoLong(date) + (hol ? ' 휴무' : '')) + '">' +
+    return '<button type="button" class="' + cls.join(' ') + '" data-action="day-tap" data-date="' + date + '" aria-label="' + esc(Calc.formatDateKoLong(date) + holidayAriaSuffix(date)) + '">' +
       '<span class="cal-dnum">' + dayNum(date) + '</span>' + mark +
     '</button>';
   }
@@ -749,7 +768,7 @@
       '<span class="legend-item"><i class="dot st-planned"></i>출근 예정</span>' +
       '<span class="legend-item"><i class="dot st-completed"></i>출근 완료</span>' +
       '<span class="legend-item"><i class="dot st-absent"></i>미출근</span>' +
-      '<span class="legend-item"><i class="dot hol"></i>휴무</span>' +
+      '<span class="legend-item"><i class="dot hol"></i>휴무·공휴일</span>' +
     '</div>';
   }
 
@@ -776,7 +795,7 @@
     var toRemove = diff.toRemove;
     var html = '<section class="card register-card">' +
       '<div class="card-head"><h2>출근 예정 등록</h2><span class="hint">캘린더에서 날짜를 눌러 선택</span></div>' +
-      '<p class="desc">출근할 수 있는 날(월~금)을 캘린더에서 눌러 선택하세요. <b>휴무일</b>과 관리자가 확정한 날은 선택할 수 없어요.</p>';
+      '<p class="desc">출근할 수 있는 날(월~금)을 캘린더에서 눌러 선택하세요. <b>휴무일·공휴일</b>과 관리자가 확정한 날은 선택할 수 없어요.</p>';
     if (toAdd.length || toRemove.length) {
       html += '<div class="pending-chips">' +
         toAdd.map(function (d) { return '<span class="pchip add">+' + esc(Calc.formatDateShort(d)) + ' 예정</span>'; }).join('') +
@@ -790,7 +809,7 @@
     else { btnLabel = '저장할 변경 사항이 없어요'; disabled = true; }
 
     html += '<button type="button" class="btn primary big block" data-action="save-plan"' + (disabled ? ' disabled' : '') + '>' + btnLabel + '</button>' +
-      '<p class="hint center">‘출근 완료’·‘미출근’은 관리자가 확정한 기록이라 바꿀 수 없어요. · 휴무일은 선택 불가</p>' +
+      '<p class="hint center">‘출근 완료’·‘미출근’은 관리자가 확정한 기록이라 바꿀 수 없어요. · 휴무일·공휴일은 선택 불가</p>' +
     '</section>';
     return html;
   }
@@ -1197,14 +1216,22 @@
         '<button type="button" class="icon-btn" data-action="close-sheet" aria-label="닫기">✕</button>' +
       '</div>';
 
-    var hol = holidayOf(date);
-    if (hol) {
-      html += '<div class="sheet-holiday-banner"><b>휴무</b><span>이 날은 휴무일로 지정돼 있어요' + (hol.reason ? ' · ' + esc(hol.reason) : '') + '</span></div>';
+    var holRow = holidayOf(date);
+    var pubHol = publicHolidayOf(date);
+    if (pubHol) {
+      html += '<div class="sheet-holiday-banner pub"><b>공휴일</b><span>이 날은 공휴일(' + esc(pubHol) + ')이라 자동으로 휴무예요. 알바생은 출근 예정을 등록할 수 없어요.' +
+        (holRow && holRow.reason ? ' · ' + esc(holRow.reason) : '') + '</span></div>';
+    } else if (holRow) {
+      html += '<div class="sheet-holiday-banner"><b>휴무</b><span>이 날은 휴무일로 지정돼 있어요' + (holRow.reason ? ' · ' + esc(holRow.reason) : '') + '</span></div>';
     }
 
     if (!isAdmin) {
       var row = state.scheduleMap.get(keyOf(state.me.id, date));
-      if (hol) {
+      if (pubHol) {
+        html += '<p class="empty-msg">공휴일(' + esc(pubHol) + ')에는 출근 예정을 등록할 수 없어요.</p>';
+        return html;
+      }
+      if (holRow) {
         html += '<p class="empty-msg">휴무일에는 출근 예정을 등록할 수 없어요.</p>';
         return html;
       }
@@ -1267,11 +1294,19 @@
     }
     html += '</div>';
 
-    html += '<div class="holiday-box' + (hol ? ' on' : '') + '">' +
-      '<div class="hb-info"><b>' + (hol ? '휴무일로 지정됨' : '휴무일로 지정') + '</b>' +
-        '<span>' + (hol ? '해제하면 알바생이 다시 이 날을 출근 예정으로 선택할 수 있어요.' : '지정하면 이 날의 출근 예정은 취소되고, 알바생은 이 날을 선택할 수 없어요.') + '</span></div>' +
-      '<button type="button" class="btn ' + (hol ? 'ghost' : 'soft') + ' small" data-action="toggle-holiday" data-date="' + date + '">' + (hol ? '휴무일 해제' : '휴무일로 지정') + '</button>' +
-    '</div>';
+    if (pubHol) {
+      // 법정 공휴일은 자동 휴무 — 해제 버튼 없이 안내만 하고, 관리자의 출근 기록은 그대로 남길 수 있어요.
+      html += '<div class="holiday-box on pub">' +
+        '<div class="hb-info"><b>공휴일 · ' + esc(pubHol) + '</b>' +
+          '<span>법정 공휴일이라 자동으로 휴무 처리돼요. 해제할 수 없지만 필요하면 출근 기록은 남길 수 있어요.</span></div>' +
+      '</div>';
+    } else {
+      html += '<div class="holiday-box' + (holRow ? ' on' : '') + '">' +
+        '<div class="hb-info"><b>' + (holRow ? '휴무일로 지정됨' : '휴무일로 지정') + '</b>' +
+          '<span>' + (holRow ? '해제하면 알바생이 다시 이 날을 출근 예정으로 선택할 수 있어요.' : '지정하면 이 날의 출근 예정은 취소되고, 알바생은 이 날을 선택할 수 없어요.') + '</span></div>' +
+        '<button type="button" class="btn ' + (holRow ? 'ghost' : 'soft') + ' small" data-action="toggle-holiday" data-date="' + date + '">' + (holRow ? '휴무일 해제' : '휴무일로 지정') + '</button>' +
+      '</div>';
+    }
     return html;
   }
 
@@ -1454,6 +1489,7 @@
       toast(Store.friendlyError(err), 'error');
     }
     resetSelection();
+    sanitizeSelection();
     render('top');
   }
 
@@ -1469,12 +1505,18 @@
     var toAdd = diff.toAdd.slice();
     var toRemove = diff.toRemove.slice();
     if (!toAdd.length && !toRemove.length) return;
-    // 휴무일은 저장 단계에서도 막는다 (혹시 그사이 휴무일로 바뀐 경우)
+    // 휴무일·공휴일은 저장 단계에서도 막는다 (혹시 그사이 휴무일로 바뀐 경우, 공휴일로 선택된 경우)
     var holidayAdds = toAdd.filter(function (d) { return isHoliday(d); });
     if (holidayAdds.length) {
       holidayAdds.forEach(function (d) { state.selection.delete(d); });
       render('keep');
-      toast('휴무일로 지정된 날은 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(holidayAdds[0]) + ')', 'error', 3600);
+      var blockedDate = holidayAdds[0];
+      var blockedPub = publicHolidayOf(blockedDate);
+      if (blockedPub) {
+        toast('공휴일(' + blockedPub + ')이라 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(blockedDate) + ')', 'error', 3600);
+      } else {
+        toast('휴무일로 지정된 날은 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(blockedDate) + ')', 'error', 3600);
+      }
       return;
     }
     var meId = state.me.id;
@@ -1506,7 +1548,9 @@
       return;
     }
     if (isHoliday(date)) {
-      toast('휴무일로 지정된 날은 출근 예정으로 선택할 수 없어요.', 'error');
+      var pubHol = publicHolidayOf(date);
+      if (pubHol) toast('공휴일(' + pubHol + ')이라 출근 예정으로 선택할 수 없어요.', 'error', 3200);
+      else toast('휴무일로 지정된 날은 출근 예정으로 선택할 수 없어요.', 'error');
       return;
     }
     if (Calc.getISODow(date) >= 6) {
@@ -1538,7 +1582,13 @@
 
   async function doToggleHoliday(date) {
     if (state.me.role !== 'admin') return;
-    var hol = isHoliday(date);
+    // 법정 공휴일은 자동 휴무라 수동 휴무일로 지정/해제할 대상이 아니다
+    var pub = publicHolidayOf(date);
+    var hol = state.holidays.has(date);
+    if (pub && !hol) {
+      toast('공휴일(' + pub + ')은 자동 휴무라 따로 지정하거나 해제할 필요가 없어요.', 'error', 3200);
+      return;
+    }
     if (hol) {
       await state.backend.removeHoliday(date);
       await refreshData();

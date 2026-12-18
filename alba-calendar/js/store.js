@@ -113,6 +113,11 @@
       // 알바생: 본인 '출근 예정' 추가 (이미 있는 날짜는 건너뜀)
       async addPlanned(workerId, dates, createdBy) {
         if (!dates.length) return { added: 0 };
+        // 법정 공휴일은 자동 휴무 — 저장 단계에서도 차단한다 (DB 트리거는 관리자 휴무일만 안다)
+        var pubBlocked = dates.filter(function (d) { return !!Calc.getPublicHoliday(d); });
+        if (pubBlocked.length) {
+          throw userError('공휴일(' + Calc.getPublicHoliday(pubBlocked[0]) + ')이라 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(pubBlocked[0]) + ')', 'PUBLIC_HOLIDAY');
+        }
         var rows = dates.map(function (d) {
           return { worker_id: workerId, work_date: d, status: 'planned', created_by: createdBy };
         });
@@ -276,7 +281,8 @@
       var mon = Calc.getMonday(today);
       var prevMon = Calc.addDays(mon, -7);
       var prev2Mon = Calc.addDays(mon, -14);
-      var days = [0, 1, 2, 3, 4].map(function (i) { return Calc.addDays(mon, i); });
+      var days = [0, 1, 2, 3, 4].map(function (i) { return Calc.addDays(mon, i); })
+        .filter(function (d) { return !Calc.getPublicHoliday(d); });
       var past = days.filter(function (d) { return d < today; });
       var future = days.filter(function (d) { return d >= today; });
       var schedules = [];
@@ -339,7 +345,7 @@
       for (var gi = 0; gi < grid.weeks.length && !holidays.length; gi++) {
         for (var di = 0; di < grid.weeks[gi].length; di++) {
           var hd = grid.weeks[gi][di];
-          if (Calc.getMonthKey(hd) === todayMonth && Calc.isWeekday(hd) && hd >= today && hd > weekFri) {
+          if (Calc.getMonthKey(hd) === todayMonth && Calc.isWeekday(hd) && hd >= today && hd > weekFri && !Calc.getPublicHoliday(hd)) {
             holidays.push({ date: hd, reason: '데모 휴무일', created_at: nowIso() });
             break;
           }
@@ -349,7 +355,7 @@
         for (var gj = grid.weeks.length - 1; gj >= 0 && !holidays.length; gj--) {
           for (var dj = grid.weeks[gj].length - 1; dj >= 0; dj--) {
             var hd2 = grid.weeks[gj][dj];
-            if (Calc.getMonthKey(hd2) === todayMonth && Calc.isWeekday(hd2) && hd2 < Calc.addDays(prev2Mon, 0)) {
+            if (Calc.getMonthKey(hd2) === todayMonth && Calc.isWeekday(hd2) && hd2 < Calc.addDays(prev2Mon, 0) && !Calc.getPublicHoliday(hd2)) {
               holidays.push({ date: hd2, reason: '데모 휴무일', created_at: nowIso() });
               break;
             }
@@ -463,6 +469,10 @@
         data = load();
         var myId = data.session && data.session.userId;
         if (myId !== workerId) throw userError('본인 일정만 등록할 수 있어요.');
+        var pubBlocked = (dates || []).filter(function (d) { return !!Calc.getPublicHoliday(d); });
+        if (pubBlocked.length) {
+          throw userError('공휴일(' + Calc.getPublicHoliday(pubBlocked[0]) + ')이라 출근 예정으로 등록할 수 없어요. (' + Calc.formatDateKo(pubBlocked[0]) + ')', 'PUBLIC_HOLIDAY');
+        }
         var blocked = (dates || []).filter(function (d) {
           return data.holidays.some(function (h) { return h.date === d; });
         });
